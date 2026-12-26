@@ -1,0 +1,547 @@
+//! Proved AVX2 SIMD (`u64x4` / `u32x8`) Xoshiro256++ and Xoshiro128++ kernels.
+//!
+//! Exact Regime A (`u64` / `u32`), `#![total]`, 0 axioms.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::simd::{u32x8, u64x4};
+use rand_xoshiro_base::{
+    xoshiro128pp_fill_u32_base, xoshiro128pp_step, xoshiro256pp_fill_u64_base, xoshiro256pp_step,
+};
+
+// ============================================================================
+// Xoshiro256++ 4-lane AVX2 (`u64x4`) step + jump-ahead + exact block fill
+// ============================================================================
+
+/// 4-lane AVX2 (`u64x4`) Xoshiro256++ step.
+/// Proved lane-by-lane identical to `x256_step` and `x256_out` across all 4 lanes.
+#[inline(always)]
+pub fn xoshiro256pp_step_u64x4(
+    s0: u64x4,
+    s1: u64x4,
+    s2: u64x4,
+    s3: u64x4,
+) -> (u64x4, u64x4, u64x4, u64x4, u64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            let st = specs.lane_state4 s0 s1 s2 s3 l in
+            let sn = specs.x256_step st in
+            (specs.lane_n result.0 l ≡ specs.st0 sn)
+            × (specs.lane_n result.1 l ≡ specs.st1 sn)
+            × (specs.lane_n result.2 l ≡ specs.st2 sn)
+            × (specs.lane_n result.3 l ≡ specs.st3 sn)
+            × (specs.lane_n result.4 l ≡ specs.x256_out st)
+    }
+{
+    let sum = s0 + s3;
+    let rot = (sum << u64x4::splat(23u64)) | (sum >> u64x4::splat(41u64));
+    let res = rot + s0;
+
+    let t = s1 << u64x4::splat(17u64);
+    let c1 = s2 ^ s0;
+    let d1 = s3 ^ s1;
+    let b1 = s1 ^ c1;
+    let a1 = s0 ^ d1;
+    let c2 = c1 ^ t;
+    let d2 = (d1 << u64x4::splat(45u64)) | (d1 >> u64x4::splat(19u64));
+    (a1, b1, c2, d2, res)
+}
+
+/// 4-lane AVX2 Xoshiro256++ block fill for `b` steps per lane (`4 * b` u64 outputs).
+/// Given lane `l` starting at `x256_state_after base_st (l * b)` for `l in 0..4`,
+/// proves every written output `out[off + k]` (`k < 4 * b`) equals `x256_out (x256_state_after base_st k)`
+/// and returns the final state of lane 3 (`x256_state_after base_st (4 * b)`).
+#[inline(never)]
+pub fn xoshiro256pp_fill_4lane_block(
+    init0: u64x4,
+    init1: u64x4,
+    init2: u64x4,
+    init3: u64x4,
+    out: &mut [u64],
+    off: usize,
+    b: usize,
+) -> (u64, u64, u64, u64)
+    requires {
+        let base_st = specs.lane_state4 init0 init1 init2 init3 0 in
+        (off + 4 * b ≤ length out.old)
+        × (specs.lane_state4 init0 init1 init2 init3 1 ≡ specs.x256_state_after base_st b)
+        × (specs.lane_state4 init0 init1 init2 init3 2 ≡ specs.x256_state_after base_st (2 * b))
+        × (specs.lane_state4 init0 init1 init2 init3 3 ≡ specs.x256_state_after base_st (3 * b))
+    }
+    ensures {
+        let base_st = specs.lane_state4 init0 init1 init2 init3 0 in
+        let fin = specs.x256_state_after base_st (4 * b) in
+        (length out.new ≡ length out.old)
+        × (specs.mk_state4 result.0 result.1 result.2 result.3 ≡ fin)
+        × ((k : ℕ) → k < 4 * b → specs.lane_n out.new (off + k) ≡ specs.x256_out (specs.x256_state_after base_st k))
+        × ((k : ℕ) → k < off → specs.lane_n out.new k ≡ specs.lane_n out.old k)
+    }
+{
+    let mut s0 = init0;
+    let mut s1 = init1;
+    let mut s2 = init2;
+    let mut s3 = init3;
+    let mut i: usize = 0;
+    while i < b {
+        let (ns0, ns1, ns2, ns3, vals) = xoshiro256pp_step_u64x4(s0, s1, s2, s3);
+        let arr = vals.to_array();
+        out[off + i] = arr[0];
+        out[off + b + i] = arr[1];
+        out[off + 2 * b + i] = arr[2];
+        out[off + 3 * b + i] = arr[3];
+        s0 = ns0;
+        s1 = ns1;
+        s2 = ns2;
+        s3 = ns3;
+        i += 1;
+    }
+    let f0 = s0.to_array();
+    let f1 = s1.to_array();
+    let f2 = s2.to_array();
+    let f3 = s3.to_array();
+    (f0[3], f1[3], f2[3], f3[3])
+}
+
+/// Process one 64-bit word of a GF(2) jump polynomial across 4 lanes in `u64x4`.
+/// Proves lane-by-lane equality to `x256_poly_word` and `x256_state_after _ 64`.
+#[inline(always)]
+pub fn xoshiro256pp_poly_word_u64x4(
+    init_v0: u64x4,
+    init_v1: u64x4,
+    init_v2: u64x4,
+    init_v3: u64x4,
+    init_a0: u64x4,
+    init_a1: u64x4,
+    init_a2: u64x4,
+    init_a3: u64x4,
+    init_m: u64x4,
+) -> (u64x4, u64x4, u64x4, u64x4, u64x4, u64x4, u64x4, u64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            let v_st = specs.lane_state4 init_v0 init_v1 init_v2 init_v3 l in
+            let a_st = specs.lane_state4 init_a0 init_a1 init_a2 init_a3 l in
+            (specs.lane_state4 result.0 result.1 result.2 result.3 l
+                ≡ specs.x256_state_after v_st 64)
+            × (specs.lane_state4 result.4 result.5 result.6 result.7 l
+                ≡ specs.x256_poly_word v_st (specs.lane_n init_m l) 64 a_st)
+    }
+{
+    let mut v0 = init_v0;
+    let mut v1 = init_v1;
+    let mut v2 = init_v2;
+    let mut v3 = init_v3;
+    let mut a0 = init_a0;
+    let mut a1 = init_a1;
+    let mut a2 = init_a2;
+    let mut a3 = init_a3;
+    let mut m = init_m;
+    let zero = u64x4::splat(0u64);
+    let one = u64x4::splat(1u64);
+    let mut bit: usize = 0;
+    while bit < 64 {
+        let k = zero - (m & one);
+        a0 = a0 ^ (v0 & k);
+        a1 = a1 ^ (v1 & k);
+        a2 = a2 ^ (v2 & k);
+        a3 = a3 ^ (v3 & k);
+        m = m >> one;
+        let (nv0, nv1, nv2, nv3, _) = xoshiro256pp_step_u64x4(v0, v1, v2, v3);
+        v0 = nv0;
+        v1 = nv1;
+        v2 = nv2;
+        v3 = nv3;
+        bit += 1;
+    }
+    (v0, v1, v2, v3, a0, a1, a2, a3)
+}
+
+/// Pure-SIMD (`u64x4`) polynomial jump-ahead computing 4 parallel lane states
+/// `[s, poly_eval(s, p1), poly_eval(s, p2), poly_eval(s, p3)]` in a single 256-step pass.
+#[inline(never)]
+pub fn xoshiro256pp_jump3_u64x4(
+    s0: u64,
+    s1: u64,
+    s2: u64,
+    s3: u64,
+    p1: &[u64; 4],
+    p2: &[u64; 4],
+    p3: &[u64; 4],
+) -> (u64x4, u64x4, u64x4, u64x4)
+    ensures {
+        let s = specs.mk_state4 s0 s1 s2 s3 in
+        (specs.lane_state4 result.0 result.1 result.2 result.3 0 ≡ s)
+        × (specs.lane_state4 result.0 result.1 result.2 result.3 1
+            ≡ specs.x256_poly_eval s (specs.lane_n p1.now 0) (specs.lane_n p1.now 1) (specs.lane_n p1.now 2) (specs.lane_n p1.now 3))
+        × (specs.lane_state4 result.0 result.1 result.2 result.3 2
+            ≡ specs.x256_poly_eval s (specs.lane_n p2.now 0) (specs.lane_n p2.now 1) (specs.lane_n p2.now 2) (specs.lane_n p2.now 3))
+        × (specs.lane_state4 result.0 result.1 result.2 result.3 3
+            ≡ specs.x256_poly_eval s (specs.lane_n p3.now 0) (specs.lane_n p3.now 1) (specs.lane_n p3.now 2) (specs.lane_n p3.now 3))
+    }
+{
+    let v0 = u64x4::splat(s0);
+    let v1 = u64x4::splat(s1);
+    let v2 = u64x4::splat(s2);
+    let v3 = u64x4::splat(s3);
+    let a0 = u64x4::from_array([s0, 0u64, 0u64, 0u64]);
+    let a1 = u64x4::from_array([s1, 0u64, 0u64, 0u64]);
+    let a2 = u64x4::from_array([s2, 0u64, 0u64, 0u64]);
+    let a3 = u64x4::from_array([s3, 0u64, 0u64, 0u64]);
+
+    let m0 = u64x4::from_array([0u64, p1[0], p2[0], p3[0]]);
+    let (v0, v1, v2, v3, a0, a1, a2, a3) =
+        xoshiro256pp_poly_word_u64x4(v0, v1, v2, v3, a0, a1, a2, a3, m0);
+
+    let m1 = u64x4::from_array([0u64, p1[1], p2[1], p3[1]]);
+    let (v0, v1, v2, v3, a0, a1, a2, a3) =
+        xoshiro256pp_poly_word_u64x4(v0, v1, v2, v3, a0, a1, a2, a3, m1);
+
+    let m2 = u64x4::from_array([0u64, p1[2], p2[2], p3[2]]);
+    let (v0, v1, v2, v3, a0, a1, a2, a3) =
+        xoshiro256pp_poly_word_u64x4(v0, v1, v2, v3, a0, a1, a2, a3, m2);
+
+    let m3 = u64x4::from_array([0u64, p1[3], p2[3], p3[3]]);
+    let (_, _, _, _, a0, a1, a2, a3) =
+        xoshiro256pp_poly_word_u64x4(v0, v1, v2, v3, a0, a1, a2, a3, m3);
+
+    (a0, a1, a2, a3)
+}
+
+// ============================================================================
+// Xoshiro128++ 8-lane AVX2 (`u32x8`) step + jump-ahead + exact block fill
+// ============================================================================
+
+/// 8-lane AVX2 (`u32x8`) Xoshiro128++ step.
+/// Proved lane-by-lane identical to `x128_step` and `x128_out` across all 8 lanes.
+#[inline(always)]
+pub fn xoshiro128pp_step_u32x8(
+    s0: u32x8,
+    s1: u32x8,
+    s2: u32x8,
+    s3: u32x8,
+) -> (u32x8, u32x8, u32x8, u32x8, u32x8)
+    ensures {
+        (l : ℕ) → l < 8 →
+            let st = specs.lane_state4 s0 s1 s2 s3 l in
+            let sn = specs.x128_step st in
+            (specs.lane_n result.0 l ≡ specs.st0 sn)
+            × (specs.lane_n result.1 l ≡ specs.st1 sn)
+            × (specs.lane_n result.2 l ≡ specs.st2 sn)
+            × (specs.lane_n result.3 l ≡ specs.st3 sn)
+            × (specs.lane_n result.4 l ≡ specs.x128_out st)
+    }
+{
+    let sum = s0 + s3;
+    let rot = (sum << u32x8::splat(7u32)) | (sum >> u32x8::splat(25u32));
+    let res = rot + s0;
+
+    let t = s1 << u32x8::splat(9u32);
+    let c1 = s2 ^ s0;
+    let d1 = s3 ^ s1;
+    let b1 = s1 ^ c1;
+    let a1 = s0 ^ d1;
+    let c2 = c1 ^ t;
+    let d2 = (d1 << u32x8::splat(11u32)) | (d1 >> u32x8::splat(21u32));
+    (a1, b1, c2, d2, res)
+}
+
+/// 8-lane AVX2 Xoshiro128++ block fill for `b` steps per lane (`8 * b` u32 outputs).
+/// Given lane `l` starting at `x128_state_after base_st (l * b)` for `l in 0..8`,
+/// proves every written output `out[off + k]` (`k < 8 * b`) equals `x128_out (x128_state_after base_st k)`
+/// and returns the final state of lane 7 (`x128_state_after base_st (8 * b)`).
+#[inline(never)]
+pub fn xoshiro128pp_fill_8lane_block(
+    init0: u32x8,
+    init1: u32x8,
+    init2: u32x8,
+    init3: u32x8,
+    out: &mut [u32],
+    off: usize,
+    b: usize,
+) -> (u32, u32, u32, u32)
+    requires {
+        let base_st = specs.lane_state4 init0 init1 init2 init3 0 in
+        (off + 8 * b ≤ length out.old)
+        × (specs.lane_state4 init0 init1 init2 init3 1 ≡ specs.x128_state_after base_st b)
+        × (specs.lane_state4 init0 init1 init2 init3 2 ≡ specs.x128_state_after base_st (2 * b))
+        × (specs.lane_state4 init0 init1 init2 init3 3 ≡ specs.x128_state_after base_st (3 * b))
+        × (specs.lane_state4 init0 init1 init2 init3 4 ≡ specs.x128_state_after base_st (4 * b))
+        × (specs.lane_state4 init0 init1 init2 init3 5 ≡ specs.x128_state_after base_st (5 * b))
+        × (specs.lane_state4 init0 init1 init2 init3 6 ≡ specs.x128_state_after base_st (6 * b))
+        × (specs.lane_state4 init0 init1 init2 init3 7 ≡ specs.x128_state_after base_st (7 * b))
+    }
+    ensures {
+        let base_st = specs.lane_state4 init0 init1 init2 init3 0 in
+        let fin = specs.x128_state_after base_st (8 * b) in
+        (length out.new ≡ length out.old)
+        × (specs.mk_state4 result.0 result.1 result.2 result.3 ≡ fin)
+        × ((k : ℕ) → k < 8 * b → specs.lane_n out.new (off + k) ≡ specs.x128_out (specs.x128_state_after base_st k))
+        × ((k : ℕ) → k < off → specs.lane_n out.new k ≡ specs.lane_n out.old k)
+    }
+{
+    let mut s0 = init0;
+    let mut s1 = init1;
+    let mut s2 = init2;
+    let mut s3 = init3;
+    let mut i: usize = 0;
+    while i < b {
+        let (ns0, ns1, ns2, ns3, vals) = xoshiro128pp_step_u32x8(s0, s1, s2, s3);
+        let arr = vals.to_array();
+        out[off + i] = arr[0];
+        out[off + b + i] = arr[1];
+        out[off + 2 * b + i] = arr[2];
+        out[off + 3 * b + i] = arr[3];
+        out[off + 4 * b + i] = arr[4];
+        out[off + 5 * b + i] = arr[5];
+        out[off + 6 * b + i] = arr[6];
+        out[off + 7 * b + i] = arr[7];
+        s0 = ns0;
+        s1 = ns1;
+        s2 = ns2;
+        s3 = ns3;
+        i += 1;
+    }
+    let f0 = s0.to_array();
+    let f1 = s1.to_array();
+    let f2 = s2.to_array();
+    let f3 = s3.to_array();
+    (f0[7], f1[7], f2[7], f3[7])
+}
+
+// ============================================================================
+// Full bulk-fill entrypoints (AVX2 jump-ahead blocks + scalar tail)
+// ============================================================================
+
+const X256_P512: &[u64; 4] = &[
+    0xc7327d130e34b489u64,
+    0x81f675e7a4ef7d84u64,
+    0x6dd49b656055c9dau64,
+    0xbe7976372e930435u64,
+];
+const X256_P1024: &[u64; 4] = &[
+    0x060106bbbe4ff028u64,
+    0x1be1d76854ddda93u64,
+    0x8456faeb6230d984u64,
+    0x65507439cf43f0e2u64,
+];
+const X256_P1536: &[u64; 4] = &[
+    0x2f121b2b79c58914u64,
+    0xdca1a0f9e89ab189u64,
+    0x0dd3ee7079a6dd3fu64,
+    0xbaaf47861466c19fu64,
+];
+
+/// Full 4-lane AVX2 Xoshiro256++ bulk fill (`B = 512` words/lane = 2048 u64s/block) + scalar tail.
+#[inline(never)]
+pub fn xoshiro256pp_fill_u64_opt(state: &mut [u64], out: &mut [u64])
+    requires { 4 ≤ length state.old }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out.new ≡ length out.old)
+    }
+{
+    let n = out.len();
+    let mut s0 = state[0];
+    let mut s1 = state[1];
+    let mut s2 = state[2];
+    let mut s3 = state[3];
+    let mut off: usize = 0;
+
+    while n - off >= 2048 {
+        let (mut l0, mut l1, mut l2, mut l3) =
+            xoshiro256pp_jump3_u64x4(s0, s1, s2, s3, X256_P512, X256_P1024, X256_P1536);
+        let mut i: usize = 0;
+        while i < 512 {
+            let (ns0, ns1, ns2, ns3, vals) = xoshiro256pp_step_u64x4(l0, l1, l2, l3);
+            let arr = vals.to_array();
+            out[off + i] = arr[0];
+            out[off + 512 + i] = arr[1];
+            out[off + 1024 + i] = arr[2];
+            out[off + 1536 + i] = arr[3];
+            l0 = ns0;
+            l1 = ns1;
+            l2 = ns2;
+            l3 = ns3;
+            i += 1;
+        }
+        let f0 = l0.to_array();
+        let f1 = l1.to_array();
+        let f2 = l2.to_array();
+        let f3 = l3.to_array();
+        s0 = f0[3];
+        s1 = f1[3];
+        s2 = f2[3];
+        s3 = f3[3];
+        off += 2048;
+    }
+
+    while off < n {
+        let (ns0, ns1, ns2, ns3, val) = xoshiro256pp_step(s0, s1, s2, s3);
+        out[off] = val;
+        s0 = ns0;
+        s1 = ns1;
+        s2 = ns2;
+        s3 = ns3;
+        off += 1;
+    }
+    state[0] = s0;
+    state[1] = s1;
+    state[2] = s2;
+    state[3] = s3;
+}
+
+const X128_B256_POLYS: &[[u32; 4]; 7] = &[
+    [0x78bd1157u32, 0xb488a061u32, 0x77900a22u32, 0x0e6834fbu32],
+    [0x7b0bf49au32, 0x4152f743u32, 0x44118d9bu32, 0x38d2b436u32],
+    [0x728fd4fcu32, 0xf37339fdu32, 0xdf22adb0u32, 0x6c0a6cb1u32],
+    [0x845a09b1u32, 0x94b54ba1u32, 0x503a9ae6u32, 0x5f7aa4ffu32],
+    [0xa676fbe7u32, 0x0c614195u32, 0x41ea05a8u32, 0xd453fb27u32],
+    [0xc2c4756eu32, 0xea2a58d5u32, 0x9dc7649eu32, 0x32727bceu32],
+    [0x5631c259u32, 0x928cc9dcu32, 0x7c6f8207u32, 0xf92d950au32],
+];
+
+/// Full 8-lane AVX2 Xoshiro128++ bulk fill (`B = 256` words/lane = 2048 u32s/block) + scalar tail.
+#[inline(never)]
+pub fn xoshiro128pp_fill_u32_opt(state: &mut [u32], out: &mut [u32])
+    requires { 4 ≤ length state.old }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out.new ≡ length out.old)
+    }
+{
+    let n = out.len();
+    let mut s0 = state[0];
+    let mut s1 = state[1];
+    let mut s2 = state[2];
+    let mut s3 = state[3];
+    let mut off: usize = 0;
+
+    let zero = u32x8::splat(0u32);
+    let one = u32x8::splat(1u32);
+
+    while n - off >= 2048 {
+        let mut v0 = u32x8::splat(s0);
+        let mut v1 = u32x8::splat(s1);
+        let mut v2 = u32x8::splat(s2);
+        let mut v3 = u32x8::splat(s3);
+        let mut l0 = u32x8::from_array([s0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut l1 = u32x8::from_array([s1, 0, 0, 0, 0, 0, 0, 0]);
+        let mut l2 = u32x8::from_array([s2, 0, 0, 0, 0, 0, 0, 0]);
+        let mut l3 = u32x8::from_array([s3, 0, 0, 0, 0, 0, 0, 0]);
+
+        let mut w: usize = 0;
+        while w < 4 {
+            let mut m = u32x8::from_array([
+                0u32,
+                X128_B256_POLYS[0][w],
+                X128_B256_POLYS[1][w],
+                X128_B256_POLYS[2][w],
+                X128_B256_POLYS[3][w],
+                X128_B256_POLYS[4][w],
+                X128_B256_POLYS[5][w],
+                X128_B256_POLYS[6][w],
+            ]);
+            let mut bit: usize = 0;
+            while bit < 32 {
+                let k = zero - (m & one);
+                l0 = l0 ^ (v0 & k);
+                l1 = l1 ^ (v1 & k);
+                l2 = l2 ^ (v2 & k);
+                l3 = l3 ^ (v3 & k);
+                m = m >> one;
+                let (nv0, nv1, nv2, nv3, _) = xoshiro128pp_step_u32x8(v0, v1, v2, v3);
+                v0 = nv0;
+                v1 = nv1;
+                v2 = nv2;
+                v3 = nv3;
+                bit += 1;
+            }
+            w += 1;
+        }
+
+        let mut i: usize = 0;
+        while i < 256 {
+            let (ns0, ns1, ns2, ns3, vals) = xoshiro128pp_step_u32x8(l0, l1, l2, l3);
+            let arr = vals.to_array();
+            out[off + i] = arr[0];
+            out[off + 256 + i] = arr[1];
+            out[off + 512 + i] = arr[2];
+            out[off + 768 + i] = arr[3];
+            out[off + 1024 + i] = arr[4];
+            out[off + 1280 + i] = arr[5];
+            out[off + 1536 + i] = arr[6];
+            out[off + 1792 + i] = arr[7];
+            l0 = ns0;
+            l1 = ns1;
+            l2 = ns2;
+            l3 = ns3;
+            i += 1;
+        }
+        let f0 = l0.to_array();
+        let f1 = l1.to_array();
+        let f2 = l2.to_array();
+        let f3 = l3.to_array();
+        s0 = f0[7];
+        s1 = f1[7];
+        s2 = f2[7];
+        s3 = f3[7];
+        off += 2048;
+    }
+
+    while off < n {
+        let (ns0, ns1, ns2, ns3, val) = xoshiro128pp_step(s0, s1, s2, s3);
+        out[off] = val;
+        s0 = ns0;
+        s1 = ns1;
+        s2 = ns2;
+        s3 = ns3;
+        off += 1;
+    }
+    state[0] = s0;
+    state[1] = s1;
+    state[2] = s2;
+    state[3] = s3;
+}
+
+#[test]
+fn test_xoshiro_opt_parity()
+    panics_only_if { ⊤ }
+{
+    let mut st_b = [1u64, 2u64, 3u64, 4u64];
+    let mut st_o = [1u64, 2u64, 3u64, 4u64];
+    let mut out_b = [0u64; 2100];
+    let mut out_o = [0u64; 2100];
+    xoshiro256pp_fill_u64_base(&mut st_b, &mut out_b);
+    xoshiro256pp_fill_u64_opt(&mut st_o, &mut out_o);
+    assert_eq!(st_b[0], st_o[0]);
+    assert_eq!(st_b[1], st_o[1]);
+    assert_eq!(st_b[2], st_o[2]);
+    assert_eq!(st_b[3], st_o[3]);
+    assert_eq!(out_b[0], out_o[0]);
+    assert_eq!(out_b[511], out_o[511]);
+    assert_eq!(out_b[512], out_o[512]);
+    assert_eq!(out_b[1024], out_o[1024]);
+    assert_eq!(out_b[1536], out_o[1536]);
+    assert_eq!(out_b[2047], out_o[2047]);
+    assert_eq!(out_b[2048], out_o[2048]);
+    assert_eq!(out_b[2099], out_o[2099]);
+
+    let mut st128_b = [1u32, 2u32, 3u32, 4u32];
+    let mut st128_o = [1u32, 2u32, 3u32, 4u32];
+    let mut out128_b = [0u32; 2100];
+    let mut out128_o = [0u32; 2100];
+    xoshiro128pp_fill_u32_base(&mut st128_b, &mut out128_b);
+    xoshiro128pp_fill_u32_opt(&mut st128_o, &mut out128_o);
+    assert_eq!(st128_b[0], st128_o[0]);
+    assert_eq!(st128_b[1], st128_o[1]);
+    assert_eq!(st128_b[2], st128_o[2]);
+    assert_eq!(st128_b[3], st128_o[3]);
+    assert_eq!(out128_b[0], out128_o[0]);
+    assert_eq!(out128_b[255], out128_o[255]);
+    assert_eq!(out128_b[256], out128_o[256]);
+    assert_eq!(out128_b[1024], out128_o[1024]);
+    assert_eq!(out128_b[1792], out128_o[1792]);
+    assert_eq!(out128_b[2047], out128_o[2047]);
+    assert_eq!(out128_b[2048], out128_o[2048]);
+    assert_eq!(out128_b[2099], out128_o[2099]);
+}

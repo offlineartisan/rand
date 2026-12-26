@@ -1,0 +1,108 @@
+-- Exact Regime A (`u64` and `u32`) specifications for Xoshiro256++ and Xoshiro128++.
+-- Follows the canonical Blackman & Vigna algorithms used in `rust-random/rand`.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+pub from Rattle.dsp_core.specs.Lanes use U32_MOD, U64_MOD
+from native.List use get_or
+from std.List use List
+
+abbrev pub lane_n : List ℕ → ℕ → ℕ
+lane_n xs k = get_or xs k 0
+
+-- 64-bit left rotation by `k` (`0 < k < 64`).
+abbrev pub rotl64 : ℕ → ℕ → ℕ
+rotl64 x k = bit_or (x * 2 ^ k % U64_MOD) (x / 2 ^ (64 - k))
+
+-- 32-bit left rotation by `k` (`0 < k < 32`).
+abbrev pub rotl32 : ℕ → ℕ → ℕ
+rotl32 x k = bit_or (x * 2 ^ k % U32_MOD) (x / 2 ^ (32 - k))
+
+-- 4-word state tuple `(s0, (s1, (s2, s3)))`.
+abbrev pub State4 : Type 0
+State4 = ℕ × (ℕ × (ℕ × ℕ))
+
+abbrev pub st0 : State4 → ℕ
+st0 s = s.0
+
+abbrev pub st1 : State4 → ℕ
+st1 s = s.1.0
+
+abbrev pub st2 : State4 → ℕ
+st2 s = s.1.1.0
+
+abbrev pub st3 : State4 → ℕ
+st3 s = s.1.1.1
+
+abbrev pub mk_state4 : ℕ → ℕ → ℕ → ℕ → State4
+mk_state4 a b c d = (a, (b, (c, d)))
+
+abbrev pub state_xor : State4 → State4 → State4
+state_xor a b =
+    mk_state4
+        (bit_xor (st0 a) (st0 b))
+        (bit_xor (st1 a) (st1 b))
+        (bit_xor (st2 a) (st2 b))
+        (bit_xor (st3 a) (st3 b))
+
+abbrev pub state_zero : State4
+state_zero = mk_state4 0 0 0 0
+
+abbrev pub state_from_list : List ℕ → State4
+state_from_list xs =
+    mk_state4 (get_or xs 0 0) (get_or xs 1 0) (get_or xs 2 0) (get_or xs 3 0)
+
+-- ============================================================================
+-- Xoshiro256++ (64-bit words)
+-- ============================================================================
+
+abbrev pub x256_out : State4 → ℕ
+x256_out s =
+    let sum = (st0 s + st3 s) % U64_MOD in
+    (rotl64 sum 23 + st0 s) % U64_MOD
+
+abbrev pub x256_step : State4 → State4
+x256_step s =
+    let s0 = st0 s in
+    let s1 = st1 s in
+    let s2 = st2 s in
+    let s3 = st3 s in
+    let t = s1 * 2 ^ 17 % U64_MOD in
+    let c1 = bit_xor s2 s0 in
+    let d1 = bit_xor s3 s1 in
+    let b1 = bit_xor s1 c1 in
+    let a1 = bit_xor s0 d1 in
+    let c2 = bit_xor c1 t in
+    let d2 = rotl64 d1 45 in
+    mk_state4 a1 b1 c2 d2
+
+abbrev pub x256_state_after : State4 → ℕ → State4
+x256_state_after s zero = s
+x256_state_after s (suc n) = x256_state_after (x256_step s) n
+
+-- ============================================================================
+-- Xoshiro128++ (32-bit words)
+-- ============================================================================
+
+abbrev pub x128_out : State4 → ℕ
+x128_out s =
+    let sum = (st0 s + st3 s) % U32_MOD in
+    (rotl32 sum 7 + st0 s) % U32_MOD
+
+abbrev pub x128_step : State4 → State4
+x128_step s =
+    let s0 = st0 s in
+    let s1 = st1 s in
+    let s2 = st2 s in
+    let s3 = st3 s in
+    let t = s1 * 2 ^ 9 % U32_MOD in
+    let c1 = bit_xor s2 s0 in
+    let d1 = bit_xor s3 s1 in
+    let b1 = bit_xor s1 c1 in
+    let a1 = bit_xor s0 d1 in
+    let c2 = bit_xor c1 t in
+    let d2 = rotl32 d1 11 in
+    mk_state4 a1 b1 c2 d2
+
+abbrev pub x128_state_after : State4 → ℕ → State4
+x128_state_after s zero = s
+x128_state_after s (suc n) = x128_state_after (x128_step s) n

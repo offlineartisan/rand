@@ -1,0 +1,952 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use u_bin_lane, u_splat_lane
+use Rattle.rand_xoshiro_opt.crate.needs
+from Rattle.rand_xoshiro_opt.specs use
+    State4, U32_MOD, U64_MOD, lane_n, lane_state4, mk_state4, rotl32, rotl64, st0, st1, st2, st3,
+    state_xor, state_zero, x128_out, x128_state_after, x128_step, x256_out, x256_poly_eval,
+    x256_poly_word, x256_state_after, x256_step
+from native.Bits use
+    bit_xor-lt-two-pow, digit_laws, eq_of_test_bit-eq, test_bit, test_bit-div-two-pow,
+    test_bit-mod-two-pow, test_bit-mul-two-pow, test_bit-two-pow-sub-one, test_bit_of_lt-two-pow
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_or, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+
+pub ruleset default_tactic = (with_elements, auto, at_set_same, at_set_other, lanes)
+
+-- Helpers to branch on booleans carrying the equality proof
+with_lt_aux : (a b : ℕ) (P : Type 0) (c : Bool) → ltb a b ≡ c → (a < b → P) → (b ≤ a → P) → P
+with_lt_aux a b _ true h on_lt _ = on_lt ((ltb-eq-true_iff a b).0 h)
+with_lt_aux a b _ false h _ on_ge = on_ge ((ltb-eq-false_iff a b).0 h)
+
+with_lt : (a b : ℕ) (P : Type 0) → (a < b → P) → (b ≤ a → P) → P
+with_lt a b P on_lt on_ge = with_lt_aux a b P (ltb a b) refl on_lt on_ge
+
+with_bool_aux : (x : Bool) (P : Bool → Type 0) (c : Bool) → x ≡ c → (x ≡ true → P true) → (x ≡ false → P false) → P c
+with_bool_aux _ _ true h on_t _ = on_t h
+with_bool_aux _ _ false h _ on_f = on_f h
+
+with_bool : (x : Bool) (P : Bool → Type 0) → (x ≡ true → P true) → (x ≡ false → P false) → P x
+with_bool x P on_t on_f = with_bool_aux x P x refl on_t on_f
+
+-- ============================================================================
+-- State-after composition & GF(2) linearity theorems (0 axioms)
+-- ============================================================================
+
+pub x256_state_after_add : (s : State4) (m n : ℕ)
+    → x256_state_after (x256_state_after s m) n ≡ x256_state_after s (m + n)
+x256_state_after_add s zero n =
+    let h : n ≡ 0 + n = omega in
+    ap (x256_state_after s) h
+x256_state_after_add s (suc m) n =
+    let h : suc (m + n) ≡ suc m + n = omega in
+    x256_state_after_add (x256_step s) m n ∙ ap (x256_state_after s) h
+
+pub x256_state_after_plus1 : (s : State4) (n : ℕ)
+    → x256_step (x256_state_after s n) ≡ x256_state_after s (n + 1)
+x256_state_after_plus1 s n = x256_state_after_add s n 1
+
+pub x128_state_after_add : (s : State4) (m n : ℕ)
+    → x128_state_after (x128_state_after s m) n ≡ x128_state_after s (m + n)
+x128_state_after_add s zero n =
+    let h : n ≡ 0 + n = omega in
+    ap (x128_state_after s) h
+x128_state_after_add s (suc m) n =
+    let h : suc (m + n) ≡ suc m + n = omega in
+    x128_state_after_add (x128_step s) m n ∙ ap (x128_state_after s) h
+
+pub x128_state_after_plus1 : (s : State4) (n : ℕ)
+    → x128_step (x128_state_after s n) ≡ x128_state_after s (n + 1)
+x128_state_after_plus1 s n = x128_state_after_add s n 1
+
+rotl64_xor : (x y : ℕ) → x < U64_MOD → y < U64_MOD
+    → rotl64 (bit_xor x y) 45 ≡ bit_xor (rotl64 x 45) (rotl64 y 45)
+rotl64_xor x y hx hy =
+    eq_of_test_bit-eq _ _ λ i.
+      simp (digit_laws, test_bit-mod-two-pow 64, test_bit-mul-two-pow 45, test_bit-div-two-pow 19)
+        (with_lt i 45 _
+          (λ lt45.
+            let h1 : ltb i 64 ≡ true = (ltb-eq-true_iff i 64).1 (omega (lt45)) in
+            grind_qf (h1, lt45))
+          (λ ge45.
+            let hx0 : test_bit x (19 + i) ≡ false = test_bit_of_lt-two-pow 64 x (19 + i) hx (omega (ge45)) in
+            let hy0 : test_bit y (19 + i) ≡ false = test_bit_of_lt-two-pow 64 y (19 + i) hy (omega (ge45)) in
+            grind_qf (hx0, hy0)))
+
+rotl32_xor : (x y : ℕ) → x < U32_MOD → y < U32_MOD
+    → rotl32 (bit_xor x y) 11 ≡ bit_xor (rotl32 x 11) (rotl32 y 11)
+rotl32_xor x y hx hy =
+    eq_of_test_bit-eq _ _ λ i.
+      simp (digit_laws, test_bit-mod-two-pow 32, test_bit-mul-two-pow 11, test_bit-div-two-pow 21)
+        (with_lt i 11 _
+          (λ lt11.
+            let h1 : ltb i 32 ≡ true = (ltb-eq-true_iff i 32).1 (omega (lt11)) in
+            grind_qf (h1, lt11))
+          (λ ge11.
+            let hx0 : test_bit x (21 + i) ≡ false = test_bit_of_lt-two-pow 32 x (21 + i) hx (omega (ge11)) in
+            let hy0 : test_bit y (21 + i) ≡ false = test_bit_of_lt-two-pow 32 y (21 + i) hy (omega (ge11)) in
+            grind_qf (hx0, hy0)))
+
+pub x256_step_xor : (a b : State4)
+    → st0 a < U64_MOD → st1 a < U64_MOD → st2 a < U64_MOD → st3 a < U64_MOD
+    → st0 b < U64_MOD → st1 b < U64_MOD → st2 b < U64_MOD → st3 b < U64_MOD
+    → x256_step (state_xor a b) ≡ state_xor (x256_step a) (x256_step b)
+x256_step_xor a b _ ha1 _ ha3 _ hb1 _ hb3 =
+    let h0 : bit_xor (bit_xor (st0 a) (st0 b)) (bit_xor (bit_xor (st3 a) (st3 b)) (bit_xor (st1 a) (st1 b)))
+           ≡ bit_xor (bit_xor (st0 a) (bit_xor (st3 a) (st1 a))) (bit_xor (st0 b) (bit_xor (st3 b) (st1 b))) =
+        eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+    let h1 : bit_xor (bit_xor (st1 a) (st1 b)) (bit_xor (bit_xor (st2 a) (st2 b)) (bit_xor (st0 a) (st0 b)))
+           ≡ bit_xor (bit_xor (st1 a) (bit_xor (st2 a) (st0 a))) (bit_xor (st1 b) (bit_xor (st2 b) (st0 b))) =
+        eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+    let h2 : bit_xor (bit_xor (bit_xor (st2 a) (st2 b)) (bit_xor (st0 a) (st0 b))) (bit_xor (st1 a) (st1 b) * 2 ^ 17 % U64_MOD)
+           ≡ bit_xor (bit_xor (bit_xor (st2 a) (st0 a)) (st1 a * 2 ^ 17 % U64_MOD)) (bit_xor (bit_xor (st2 b) (st0 b)) (st1 b * 2 ^ 17 % U64_MOD)) =
+        eq_of_test_bit-eq _ _ λ i. simp (digit_laws, test_bit-mod-two-pow 64, test_bit-mul-two-pow 17) grind_qf in
+    let hsw : bit_xor (bit_xor (st3 a) (st3 b)) (bit_xor (st1 a) (st1 b))
+            ≡ bit_xor (bit_xor (st3 a) (st1 a)) (bit_xor (st3 b) (st1 b)) =
+        eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+    let h3 : rotl64 (bit_xor (bit_xor (st3 a) (st3 b)) (bit_xor (st1 a) (st1 b))) 45
+           ≡ bit_xor (rotl64 (bit_xor (st3 a) (st1 a)) 45) (rotl64 (bit_xor (st3 b) (st1 b)) 45) =
+        ap (λ z. rotl64 z 45) hsw
+        ∙ rotl64_xor (bit_xor (st3 a) (st1 a)) (bit_xor (st3 b) (st1 b))
+            (bit_xor-lt-two-pow 64 (st3 a) (st1 a) ha3 ha1)
+            (bit_xor-lt-two-pow 64 (st3 b) (st1 b) hb3 hb1) in
+    λ j. mk_state4 (h0 j) (h1 j) (h2 j) (h3 j)
+
+pub x128_step_xor : (a b : State4)
+    → st0 a < U32_MOD → st1 a < U32_MOD → st2 a < U32_MOD → st3 a < U32_MOD
+    → st0 b < U32_MOD → st1 b < U32_MOD → st2 b < U32_MOD → st3 b < U32_MOD
+    → x128_step (state_xor a b) ≡ state_xor (x128_step a) (x128_step b)
+x128_step_xor a b _ ha1 _ ha3 _ hb1 _ hb3 =
+    let h0 : bit_xor (bit_xor (st0 a) (st0 b)) (bit_xor (bit_xor (st3 a) (st3 b)) (bit_xor (st1 a) (st1 b)))
+           ≡ bit_xor (bit_xor (st0 a) (bit_xor (st3 a) (st1 a))) (bit_xor (st0 b) (bit_xor (st3 b) (st1 b))) =
+        eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+    let h1 : bit_xor (bit_xor (st1 a) (st1 b)) (bit_xor (bit_xor (st2 a) (st2 b)) (bit_xor (st0 a) (st0 b)))
+           ≡ bit_xor (bit_xor (st1 a) (bit_xor (st2 a) (st0 a))) (bit_xor (st1 b) (bit_xor (st2 b) (st0 b))) =
+        eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+    let h2 : bit_xor (bit_xor (bit_xor (st2 a) (st2 b)) (bit_xor (st0 a) (st0 b))) (bit_xor (st1 a) (st1 b) * 2 ^ 9 % U32_MOD)
+           ≡ bit_xor (bit_xor (bit_xor (st2 a) (st0 a)) (st1 a * 2 ^ 9 % U32_MOD)) (bit_xor (bit_xor (st2 b) (st0 b)) (st1 b * 2 ^ 9 % U32_MOD)) =
+        eq_of_test_bit-eq _ _ λ i. simp (digit_laws, test_bit-mod-two-pow 32, test_bit-mul-two-pow 9) grind_qf in
+    let hsw : bit_xor (bit_xor (st3 a) (st3 b)) (bit_xor (st1 a) (st1 b))
+            ≡ bit_xor (bit_xor (st3 a) (st1 a)) (bit_xor (st3 b) (st1 b)) =
+        eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+    let h3 : rotl32 (bit_xor (bit_xor (st3 a) (st3 b)) (bit_xor (st1 a) (st1 b))) 11
+           ≡ bit_xor (rotl32 (bit_xor (st3 a) (st1 a)) 11) (rotl32 (bit_xor (st3 b) (st1 b)) 11) =
+        ap (λ z. rotl32 z 11) hsw
+        ∙ rotl32_xor (bit_xor (st3 a) (st1 a)) (bit_xor (st3 b) (st1 b))
+            (bit_xor-lt-two-pow 32 (st3 a) (st1 a) ha3 ha1)
+            (bit_xor-lt-two-pow 32 (st3 b) (st1 b) hb3 hb1) in
+    λ j. mk_state4 (h0 j) (h1 j) (h2 j) (h3 j)
+
+-- ============================================================================
+-- SIMD step lane-by-lane proofs (`u64x4` and `u32x8`)
+-- ============================================================================
+
+pub xoshiro256pp_step_u64x4-returns {𝓁} : needs.xoshiro256pp_step_u64x4-returns-goal {𝓁}
+xoshiro256pp_step_u64x4-returns known l lt =
+    let s0 = get_or known.args.s0 l 0 in
+    let s1 = get_or known.args.s1 l 0 in
+    let s2 = get_or known.args.s2 l 0 in
+    let s3 = get_or known.args.s3 l 0 in
+    let hsum = u_bin_lane (λ a b. (a + b) % U64_MOD) known.args.s0 known.args.s3 known.add-sum.result l known.add-sum.ensures.value omega omega in
+    let sp23 = u_splat_lane 4 23 l known.splat.result known.splat.ensures.value lt in
+    let hshl23 = u_bin_lane (λ a b. (a * (2 ^ (b % 64))) % U64_MOD) known.add-sum.result known.splat.result known.shl.result l known.shl.ensures.value omega omega
+                 ∙ (λ j. ((hsum j) * (2 ^ ((sp23 j) % 64))) % U64_MOD) in
+    let sp41 = u_splat_lane 4 41 l known.splat-2.result known.splat-2.ensures.value lt in
+    let hshr41 = u_bin_lane (λ a b. a / (2 ^ (b % 64))) known.add-sum.result known.splat-2.result known.shr.result l known.shr.ensures.value omega omega
+                 ∙ (λ j. (hsum j) / (2 ^ ((sp41 j) % 64))) in
+    let hrot = u_bin_lane bit_or known.shl.result known.shr.result known.bitor-rot.result l known.bitor-rot.ensures.value omega omega
+               ∙ (λ j. bit_or (hshl23 j) (hshr41 j)) in
+    let hres = u_bin_lane (λ a b. (a + b) % U64_MOD) known.bitor-rot.result known.args.s0 known.add-res.result l known.add-res.ensures.value omega omega
+               ∙ (λ j. ((hrot j) + s0) % U64_MOD) in
+    let sp17 = u_splat_lane 4 17 l known.splat-3.result known.splat-3.ensures.value lt in
+    let ht = u_bin_lane (λ a b. (a * (2 ^ (b % 64))) % U64_MOD) known.args.s1 known.splat-3.result known.shl-t.result l known.shl-t.ensures.value omega omega
+             ∙ (λ j. (s1 * (2 ^ ((sp17 j) % 64))) % U64_MOD) in
+    let hc1 = u_bin_lane bit_xor known.args.s2 known.args.s0 known.bitxor-c1.result l known.bitxor-c1.ensures.value omega omega in
+    let hd1 = u_bin_lane bit_xor known.args.s3 known.args.s1 known.bitxor-d1.result l known.bitxor-d1.ensures.value omega omega in
+    let hb1 = u_bin_lane bit_xor known.args.s1 known.bitxor-c1.result known.bitxor-b1.result l known.bitxor-b1.ensures.value omega omega
+              ∙ (λ j. bit_xor s1 (hc1 j)) in
+    let ha1 = u_bin_lane bit_xor known.args.s0 known.bitxor-d1.result known.bitxor-a1.result l known.bitxor-a1.ensures.value omega omega
+              ∙ (λ j. bit_xor s0 (hd1 j)) in
+    let hc2 = u_bin_lane bit_xor known.bitxor-c1.result known.shl-t.result known.bitxor-c2.result l known.bitxor-c2.ensures.value omega omega
+              ∙ (λ j. bit_xor (hc1 j) (ht j)) in
+    let sp45 = u_splat_lane 4 45 l known.splat-4.result known.splat-4.ensures.value lt in
+    let hshl45 = u_bin_lane (λ a b. (a * (2 ^ (b % 64))) % U64_MOD) known.bitxor-d1.result known.splat-4.result known.shl-2.result l known.shl-2.ensures.value omega omega
+                 ∙ (λ j. ((hd1 j) * (2 ^ ((sp45 j) % 64))) % U64_MOD) in
+    let sp19 = u_splat_lane 4 19 l known.splat-5.result known.splat-5.ensures.value lt in
+    let hshr19 = u_bin_lane (λ a b. a / (2 ^ (b % 64))) known.bitxor-d1.result known.splat-5.result known.shr-2.result l known.shr-2.ensures.value omega omega
+                 ∙ (λ j. (hd1 j) / (2 ^ ((sp19 j) % 64))) in
+    let hd2 = u_bin_lane bit_or known.shl-2.result known.shr-2.result known.bitor-d2.result l known.bitor-d2.ensures.value omega omega
+              ∙ (λ j. bit_or (hshl45 j) (hshr19 j)) in
+    (ha1, hb1, hc2, hd2, hres)
+
+pub xoshiro128pp_step_u32x8-returns {𝓁} : needs.xoshiro128pp_step_u32x8-returns-goal {𝓁}
+xoshiro128pp_step_u32x8-returns known l lt =
+    let s0 = get_or known.args.s0 l 0 in
+    let s1 = get_or known.args.s1 l 0 in
+    let s2 = get_or known.args.s2 l 0 in
+    let s3 = get_or known.args.s3 l 0 in
+    let hsum = u_bin_lane (λ a b. (a + b) % U32_MOD) known.args.s0 known.args.s3 known.add-sum.result l known.add-sum.ensures.value omega omega in
+    let sp7 = u_splat_lane 8 7 l known.splat.result known.splat.ensures.value lt in
+    let hshl7 = u_bin_lane (λ a b. (a * (2 ^ (b % 32))) % U32_MOD) known.add-sum.result known.splat.result known.shl.result l known.shl.ensures.value omega omega
+                ∙ (λ j. ((hsum j) * (2 ^ ((sp7 j) % 32))) % U32_MOD) in
+    let sp25 = u_splat_lane 8 25 l known.splat-2.result known.splat-2.ensures.value lt in
+    let hshr25 = u_bin_lane (λ a b. a / (2 ^ (b % 32))) known.add-sum.result known.splat-2.result known.shr.result l known.shr.ensures.value omega omega
+                 ∙ (λ j. (hsum j) / (2 ^ ((sp25 j) % 32))) in
+    let hrot = u_bin_lane bit_or known.shl.result known.shr.result known.bitor-rot.result l known.bitor-rot.ensures.value omega omega
+               ∙ (λ j. bit_or (hshl7 j) (hshr25 j)) in
+    let hres = u_bin_lane (λ a b. (a + b) % U32_MOD) known.bitor-rot.result known.args.s0 known.add-res.result l known.add-res.ensures.value omega omega
+               ∙ (λ j. ((hrot j) + s0) % U32_MOD) in
+    let sp9 = u_splat_lane 8 9 l known.splat-3.result known.splat-3.ensures.value lt in
+    let ht = u_bin_lane (λ a b. (a * (2 ^ (b % 32))) % U32_MOD) known.args.s1 known.splat-3.result known.shl-t.result l known.shl-t.ensures.value omega omega
+             ∙ (λ j. (s1 * (2 ^ ((sp9 j) % 32))) % U32_MOD) in
+    let hc1 = u_bin_lane bit_xor known.args.s2 known.args.s0 known.bitxor-c1.result l known.bitxor-c1.ensures.value omega omega in
+    let hd1 = u_bin_lane bit_xor known.args.s3 known.args.s1 known.bitxor-d1.result l known.bitxor-d1.ensures.value omega omega in
+    let hb1 = u_bin_lane bit_xor known.args.s1 known.bitxor-c1.result known.bitxor-b1.result l known.bitxor-b1.ensures.value omega omega
+              ∙ (λ j. bit_xor s1 (hc1 j)) in
+    let ha1 = u_bin_lane bit_xor known.args.s0 known.bitxor-d1.result known.bitxor-a1.result l known.bitxor-a1.ensures.value omega omega
+              ∙ (λ j. bit_xor s0 (hd1 j)) in
+    let hc2 = u_bin_lane bit_xor known.bitxor-c1.result known.shl-t.result known.bitxor-c2.result l known.bitxor-c2.ensures.value omega omega
+              ∙ (λ j. bit_xor (hc1 j) (ht j)) in
+    let sp11 = u_splat_lane 8 11 l known.splat-4.result known.splat-4.ensures.value lt in
+    let hshl11 = u_bin_lane (λ a b. (a * (2 ^ (b % 32))) % U32_MOD) known.bitxor-d1.result known.splat-4.result known.shl-2.result l known.shl-2.ensures.value omega omega
+                 ∙ (λ j. ((hd1 j) * (2 ^ ((sp11 j) % 32))) % U32_MOD) in
+    let sp21 = u_splat_lane 8 21 l known.splat-5.result known.splat-5.ensures.value lt in
+    let hshr21 = u_bin_lane (λ a b. a / (2 ^ (b % 32))) known.bitxor-d1.result known.splat-5.result known.shr-2.result l known.shr-2.ensures.value omega omega
+                 ∙ (λ j. (hd1 j) / (2 ^ ((sp21 j) % 32))) in
+    let hd2 = u_bin_lane bit_or known.shl-2.result known.shr-2.result known.bitor-d2.result l known.bitor-d2.ensures.value omega omega
+              ∙ (λ j. bit_or (hshl11 j) (hshr21 j)) in
+    (ha1, hb1, hc2, hd2, hres)
+
+-- ============================================================================
+-- 4-lane AVX2 Xoshiro256++ block fill proof
+-- ============================================================================
+
+step256_lane_advance : (s0 s1 s2 s3 ns0 ns1 ns2 ns3 : List ℕ) (base_st : State4) (l pos : ℕ)
+    → lane_state4 s0 s1 s2 s3 l ≡ x256_state_after base_st pos
+    → (lane_n ns0 l ≡ st0 (x256_step (lane_state4 s0 s1 s2 s3 l)))
+    → (lane_n ns1 l ≡ st1 (x256_step (lane_state4 s0 s1 s2 s3 l)))
+    → (lane_n ns2 l ≡ st2 (x256_step (lane_state4 s0 s1 s2 s3 l)))
+    → (lane_n ns3 l ≡ st3 (x256_step (lane_state4 s0 s1 s2 s3 l)))
+    → lane_state4 ns0 ns1 ns2 ns3 l ≡ x256_state_after base_st (pos + 1)
+step256_lane_advance s0 s1 s2 s3 ns0 ns1 ns2 ns3 base_st l pos hst h0 h1 h2 h3 =
+    (λ j. mk_state4 (h0 j) (h1 j) (h2 j) (h3 j))
+    ∙ ap x256_step hst
+    ∙ x256_state_after_plus1 base_st pos
+
+split4_out : (out : List ℕ) (base_st : State4) (off b k : ℕ)
+    → ((j : ℕ) → j < b → lane_n out (off + j) ≡ x256_out (x256_state_after base_st j))
+    → ((j : ℕ) → j < b → lane_n out (off + b + j) ≡ x256_out (x256_state_after base_st (b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 2 * b + j) ≡ x256_out (x256_state_after base_st (2 * b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 3 * b + j) ≡ x256_out (x256_state_after base_st (3 * b + j)))
+    → k < 4 * b
+    → lane_n out (off + k) ≡ x256_out (x256_state_after base_st k)
+split4_out out base_st off b k h0 h1 h2 h3 hk =
+    with_lt k b _
+      (λ l0. h0 k l0)
+      (λ g0. with_lt k (2 * b) _
+        (λ l1.
+          let hj = h1 (k - b) (omega (g0, l1)) in
+          let e1 : off + b + (k - b) ≡ off + k = omega (g0, l1) in
+          let e2 : b + (k - b) ≡ k = omega (g0, l1) in
+          ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x256_out (x256_state_after base_st z)) e2)
+        (λ g1. with_lt k (3 * b) _
+          (λ l2.
+            let hj = h2 (k - 2 * b) (omega (g1, l2)) in
+            let e1 : off + 2 * b + (k - 2 * b) ≡ off + k = omega (g1, l2) in
+            let e2 : 2 * b + (k - 2 * b) ≡ k = omega (g1, l2) in
+            ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x256_out (x256_state_after base_st z)) e2)
+          (λ g2.
+            let hj = h3 (k - 3 * b) (omega (g2, hk)) in
+            let e1 : off + 3 * b + (k - 3 * b) ≡ off + k = omega (g2, hk) in
+            let e2 : 3 * b + (k - 3 * b) ≡ k = omega (g2, hk) in
+            ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x256_out (x256_state_after base_st z)) e2)))
+
+pub xoshiro256pp_fill_4lane_block-loop-i-preserved {𝓁} : needs.xoshiro256pp_fill_4lane_block-loop-i-preserved-goal {𝓁}
+xoshiro256pp_fill_4lane_block-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let base_st = lane_state4 known.args.init0 known.args.init1 known.args.init2 known.args.init3 0 in
+    let b = known.args.b in
+    let i = known.loop-i.i in
+    let hi1 = known.i.is in
+    let step = known.xoshiro256pp_step_u64x4-ns0.ensures.value in
+    let h0 = step 0 omega in
+    let h1 = step 1 omega in
+    let h2 = step 2 omega in
+    let h3 = step 3 omega in
+    let e0 : i + 1 ≡ known.i.result = sym hi1 in
+    let e1 : b + i + 1 ≡ b + known.i.result = omega (hi1) in
+    let e2 : 2 * b + i + 1 ≡ 2 * b + known.i.result = omega (hi1) in
+    let e3 : 3 * b + i + 1 ≡ 3 * b + known.i.result = omega (hi1) in
+    let st0_f = step256_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro256pp_step_u64x4-ns0.result.0 known.xoshiro256pp_step_u64x4-ns0.result.1
+                    known.xoshiro256pp_step_u64x4-ns0.result.2 known.xoshiro256pp_step_u64x4-ns0.result.3
+                    base_st 0 i inv.2 h0.0 h0.1 h0.2 h0.3 ∙ ap (x256_state_after base_st) e0 in
+    let st1_f = step256_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro256pp_step_u64x4-ns0.result.0 known.xoshiro256pp_step_u64x4-ns0.result.1
+                    known.xoshiro256pp_step_u64x4-ns0.result.2 known.xoshiro256pp_step_u64x4-ns0.result.3
+                    base_st 1 (b + i) inv.3 h1.0 h1.1 h1.2 h1.3 ∙ ap (x256_state_after base_st) e1 in
+    let st2_f = step256_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro256pp_step_u64x4-ns0.result.0 known.xoshiro256pp_step_u64x4-ns0.result.1
+                    known.xoshiro256pp_step_u64x4-ns0.result.2 known.xoshiro256pp_step_u64x4-ns0.result.3
+                    base_st 2 (2 * b + i) inv.4 h2.0 h2.1 h2.2 h2.3 ∙ ap (x256_state_after base_st) e2 in
+    let st3_f = step256_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro256pp_step_u64x4-ns0.result.0 known.xoshiro256pp_step_u64x4-ns0.result.1
+                    known.xoshiro256pp_step_u64x4-ns0.result.2 known.xoshiro256pp_step_u64x4-ns0.result.3
+                    base_st 3 (3 * b + i) inv.5 h3.0 h3.1 h3.2 h3.3 ∙ ap (x256_state_after base_st) e3 in
+    let off = known.args.off in
+    let hbound : known.i.result ≤ b = omega (inv.0, known.loop-i-test.is, hi1) in
+    let hlen_orig : length known.loop-i.out ≡ length known.args.out.old = inv.1 in
+    let hcap : off + 4 * b ≤ length known.loop-i.out = omega (known.requires.0, hlen_orig) in
+    let hlt : i < b = known.loop-i-test.is in
+    let out_new = set (set (set (set known.loop-i.out (off + i) known.element-arr.value)
+                                     (off + b + i) known.element-arr-2.value)
+                                (off + 2 * b + i) known.element-arr-3.value)
+                           (off + 3 * b + i) known.element-arr-4.value in
+    let hlen_new : length out_new ≡ length known.args.out.old =
+        grind only (default_tactic, hlen_orig) in
+    let ev0 : known.element-arr.value ≡ x256_out (x256_state_after base_st i) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr.is) ∙ h0.4 ∙ ap x256_out inv.2 in
+    let ev1 : known.element-arr-2.value ≡ x256_out (x256_state_after base_st (b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-2.is) ∙ h1.4 ∙ ap x256_out inv.3 in
+    let ev2 : known.element-arr-3.value ≡ x256_out (x256_state_after base_st (2 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-3.is) ∙ h2.4 ∙ ap x256_out inv.4 in
+    let ev3 : known.element-arr-4.value ≡ x256_out (x256_state_after base_st (3 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-4.is) ∙ h3.4 ∙ ap x256_out inv.5 in
+    let out0 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + k) ≡ lane_n known.loop-i.out (off + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.6 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + i) ≡ known.element-arr.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + z)) heq ∙ h1 ∙ ev0 ∙ ap (λ z. x256_out (x256_state_after base_st z)) (sym heq)) in
+    let out1 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + b + k) ≡ lane_n known.loop-i.out (off + b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.7 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + b + i) ≡ known.element-arr-2.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + b + z)) heq ∙ h1 ∙ ev1 ∙ ap (λ z. x256_out (x256_state_after base_st (b + z))) (sym heq)) in
+    let out2 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 2 * b + k) ≡ lane_n known.loop-i.out (off + 2 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.8 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 2 * b + i) ≡ known.element-arr-3.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 2 * b + z)) heq ∙ h1 ∙ ev2 ∙ ap (λ z. x256_out (x256_state_after base_st (2 * b + z))) (sym heq)) in
+    let out3 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 3 * b + k) ≡ lane_n known.loop-i.out (off + 3 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.9 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 3 * b + i) ≡ known.element-arr-4.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 3 * b + z)) heq ∙ h1 ∙ ev3 ∙ ap (λ z. x256_out (x256_state_after base_st (3 * b + z))) (sym heq)) in
+    let hpre = λ (k : ℕ) (hk : k < off).
+        let h1 : lane_n out_new k ≡ lane_n known.loop-i.out k =
+            grind only (default_tactic, hcap, hlt, hk) in
+        h1 ∙ inv.10 k hk in
+    (hbound, hlen_new, st0_f, st1_f, st2_f, st3_f, out0, out1, out2, out3, hpre)
+
+pub xoshiro256pp_fill_4lane_block-returns {𝓁} : needs.xoshiro256pp_fill_4lane_block-returns-goal {𝓁}
+xoshiro256pp_fill_4lane_block-returns known =
+    let inv = known.loop-i.invariant in
+    let base_st = lane_state4 known.args.init0 known.args.init1 known.args.init2 known.args.init3 0 in
+    let hbi : known.loop-i.i ≡ known.args.b = omega (inv.0, known.loop-i-test.is) in
+    let hlen : length known.args.out.new ≡ length known.args.out.old = grind (inv.1) in
+    let h3b : 3 * known.args.b + known.loop-i.i ≡ 4 * known.args.b = omega (hbi) in
+    let ef0 : known.element-f0.value ≡ lane_n known.loop-i.s0 3 =
+        grind (default_tactic, known.to_array-f0.ensures.value, known.element-f0.is) in
+    let ef1 : known.element-f1.value ≡ lane_n known.loop-i.s1 3 =
+        grind (default_tactic, known.to_array-f1.ensures.value, known.element-f1.is) in
+    let ef2 : known.element-f2.value ≡ lane_n known.loop-i.s2 3 =
+        grind (default_tactic, known.to_array-f2.ensures.value, known.element-f2.is) in
+    let ef3 : known.element-f3.value ≡ lane_n known.loop-i.s3 3 =
+        grind (default_tactic, known.to_array-f3.ensures.value, known.element-f3.is) in
+    let hfin : mk_state4 known.element-f0.value known.element-f1.value known.element-f2.value known.element-f3.value
+             ≡ x256_state_after base_st (4 * known.args.b) =
+        (λ j. mk_state4 (ef0 j) (ef1 j) (ef2 j) (ef3 j)) ∙ inv.5 ∙ ap (x256_state_after base_st) h3b in
+    let hout : (k : ℕ) → k < 4 * known.args.b
+             → lane_n known.args.out.new (known.args.off + k) ≡ x256_out (x256_state_after base_st k) =
+        λ k hk.
+          split4_out known.args.out.new base_st known.args.off known.args.b k
+            (λ j hj. grind (inv.6 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.7 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.8 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.9 j (omega (hj, hbi))))
+            hk in
+    let hpre : (k : ℕ) → k < known.args.off → lane_n known.args.out.new k ≡ lane_n known.args.out.old k =
+        λ k hk. grind (inv.10 k hk) in
+    (hlen, hfin, hout, hpre)
+
+-- ============================================================================
+-- 8-lane AVX2 Xoshiro128++ block fill proof
+-- ============================================================================
+
+step128_lane_advance : (s0 s1 s2 s3 ns0 ns1 ns2 ns3 : List ℕ) (base_st : State4) (l pos : ℕ)
+    → lane_state4 s0 s1 s2 s3 l ≡ x128_state_after base_st pos
+    → (lane_n ns0 l ≡ st0 (x128_step (lane_state4 s0 s1 s2 s3 l)))
+    → (lane_n ns1 l ≡ st1 (x128_step (lane_state4 s0 s1 s2 s3 l)))
+    → (lane_n ns2 l ≡ st2 (x128_step (lane_state4 s0 s1 s2 s3 l)))
+    → (lane_n ns3 l ≡ st3 (x128_step (lane_state4 s0 s1 s2 s3 l)))
+    → lane_state4 ns0 ns1 ns2 ns3 l ≡ x128_state_after base_st (pos + 1)
+step128_lane_advance s0 s1 s2 s3 ns0 ns1 ns2 ns3 base_st l pos hst h0 h1 h2 h3 =
+    (λ j. mk_state4 (h0 j) (h1 j) (h2 j) (h3 j))
+    ∙ ap x128_step hst
+    ∙ x128_state_after_plus1 base_st pos
+
+split8_out : (out : List ℕ) (base_st : State4) (off b k : ℕ)
+    → ((j : ℕ) → j < b → lane_n out (off + j) ≡ x128_out (x128_state_after base_st j))
+    → ((j : ℕ) → j < b → lane_n out (off + b + j) ≡ x128_out (x128_state_after base_st (b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 2 * b + j) ≡ x128_out (x128_state_after base_st (2 * b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 3 * b + j) ≡ x128_out (x128_state_after base_st (3 * b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 4 * b + j) ≡ x128_out (x128_state_after base_st (4 * b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 5 * b + j) ≡ x128_out (x128_state_after base_st (5 * b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 6 * b + j) ≡ x128_out (x128_state_after base_st (6 * b + j)))
+    → ((j : ℕ) → j < b → lane_n out (off + 7 * b + j) ≡ x128_out (x128_state_after base_st (7 * b + j)))
+    → k < 8 * b
+    → lane_n out (off + k) ≡ x128_out (x128_state_after base_st k)
+split8_out out base_st off b k h0 h1 h2 h3 h4 h5 h6 h7 hk =
+    with_lt k b _
+      (λ l0. h0 k l0)
+      (λ g0. with_lt k (2 * b) _
+        (λ l1.
+          let hj = h1 (k - b) (omega (g0, l1)) in
+          let e1 : off + b + (k - b) ≡ off + k = omega (g0, l1) in
+          let e2 : b + (k - b) ≡ k = omega (g0, l1) in
+          ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x128_out (x128_state_after base_st z)) e2)
+        (λ g1. with_lt k (3 * b) _
+          (λ l2.
+            let hj = h2 (k - 2 * b) (omega (g1, l2)) in
+            let e1 : off + 2 * b + (k - 2 * b) ≡ off + k = omega (g1, l2) in
+            let e2 : 2 * b + (k - 2 * b) ≡ k = omega (g1, l2) in
+            ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x128_out (x128_state_after base_st z)) e2)
+          (λ g2. with_lt k (4 * b) _
+            (λ l3.
+              let hj = h3 (k - 3 * b) (omega (g2, l3)) in
+              let e1 : off + 3 * b + (k - 3 * b) ≡ off + k = omega (g2, l3) in
+              let e2 : 3 * b + (k - 3 * b) ≡ k = omega (g2, l3) in
+              ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x128_out (x128_state_after base_st z)) e2)
+            (λ g3. with_lt k (5 * b) _
+              (λ l4.
+                let hj = h4 (k - 4 * b) (omega (g3, l4)) in
+                let e1 : off + 4 * b + (k - 4 * b) ≡ off + k = omega (g3, l4) in
+                let e2 : 4 * b + (k - 4 * b) ≡ k = omega (g3, l4) in
+                ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x128_out (x128_state_after base_st z)) e2)
+              (λ g4. with_lt k (6 * b) _
+                (λ l5.
+                  let hj = h5 (k - 5 * b) (omega (g4, l5)) in
+                  let e1 : off + 5 * b + (k - 5 * b) ≡ off + k = omega (g4, l5) in
+                  let e2 : 5 * b + (k - 5 * b) ≡ k = omega (g4, l5) in
+                  ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x128_out (x128_state_after base_st z)) e2)
+                (λ g5. with_lt k (7 * b) _
+                  (λ l6.
+                    let hj = h6 (k - 6 * b) (omega (g5, l6)) in
+                    let e1 : off + 6 * b + (k - 6 * b) ≡ off + k = omega (g5, l6) in
+                    let e2 : 6 * b + (k - 6 * b) ≡ k = omega (g5, l6) in
+                    ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x128_out (x128_state_after base_st z)) e2)
+                  (λ g6.
+                    let hj = h7 (k - 7 * b) (omega (g6, hk)) in
+                    let e1 : off + 7 * b + (k - 7 * b) ≡ off + k = omega (g6, hk) in
+                    let e2 : 7 * b + (k - 7 * b) ≡ k = omega (g6, hk) in
+                    ap (lane_n out) (sym e1) ∙ hj ∙ ap (λ z. x128_out (x128_state_after base_st z)) e2)))))))
+
+pub xoshiro128pp_fill_8lane_block-loop-i-preserved {𝓁} : needs.xoshiro128pp_fill_8lane_block-loop-i-preserved-goal {𝓁}
+xoshiro128pp_fill_8lane_block-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let base_st = lane_state4 known.args.init0 known.args.init1 known.args.init2 known.args.init3 0 in
+    let b = known.args.b in
+    let i = known.loop-i.i in
+    let hi1 = known.i.is in
+    let step = known.xoshiro128pp_step_u32x8-ns0.ensures.value in
+    let h0 = step 0 omega in
+    let h1 = step 1 omega in
+    let h2 = step 2 omega in
+    let h3 = step 3 omega in
+    let h4 = step 4 omega in
+    let h5 = step 5 omega in
+    let h6 = step 6 omega in
+    let h7 = step 7 omega in
+    let e0 : i + 1 ≡ known.i.result = sym hi1 in
+    let e1 : b + i + 1 ≡ b + known.i.result = omega (hi1) in
+    let e2 : 2 * b + i + 1 ≡ 2 * b + known.i.result = omega (hi1) in
+    let e3 : 3 * b + i + 1 ≡ 3 * b + known.i.result = omega (hi1) in
+    let e4 : 4 * b + i + 1 ≡ 4 * b + known.i.result = omega (hi1) in
+    let e5 : 5 * b + i + 1 ≡ 5 * b + known.i.result = omega (hi1) in
+    let e6 : 6 * b + i + 1 ≡ 6 * b + known.i.result = omega (hi1) in
+    let e7 : 7 * b + i + 1 ≡ 7 * b + known.i.result = omega (hi1) in
+    let st0_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 0 i inv.2 h0.0 h0.1 h0.2 h0.3 ∙ ap (x128_state_after base_st) e0 in
+    let st1_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 1 (b + i) inv.3 h1.0 h1.1 h1.2 h1.3 ∙ ap (x128_state_after base_st) e1 in
+    let st2_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 2 (2 * b + i) inv.4 h2.0 h2.1 h2.2 h2.3 ∙ ap (x128_state_after base_st) e2 in
+    let st3_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 3 (3 * b + i) inv.5 h3.0 h3.1 h3.2 h3.3 ∙ ap (x128_state_after base_st) e3 in
+    let st4_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 4 (4 * b + i) inv.6 h4.0 h4.1 h4.2 h4.3 ∙ ap (x128_state_after base_st) e4 in
+    let st5_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 5 (5 * b + i) inv.7 h5.0 h5.1 h5.2 h5.3 ∙ ap (x128_state_after base_st) e5 in
+    let st6_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 6 (6 * b + i) inv.8 h6.0 h6.1 h6.2 h6.3 ∙ ap (x128_state_after base_st) e6 in
+    let st7_f = step128_lane_advance known.loop-i.s0 known.loop-i.s1 known.loop-i.s2 known.loop-i.s3
+                    known.xoshiro128pp_step_u32x8-ns0.result.0 known.xoshiro128pp_step_u32x8-ns0.result.1
+                    known.xoshiro128pp_step_u32x8-ns0.result.2 known.xoshiro128pp_step_u32x8-ns0.result.3
+                    base_st 7 (7 * b + i) inv.9 h7.0 h7.1 h7.2 h7.3 ∙ ap (x128_state_after base_st) e7 in
+    let off = known.args.off in
+    let hbound : known.i.result ≤ b = omega (inv.0, known.loop-i-test.is, hi1) in
+    let hlen_orig : length known.loop-i.out ≡ length known.args.out.old = inv.1 in
+    let hcap : off + 8 * b ≤ length known.loop-i.out = omega (known.requires.0, hlen_orig) in
+    let hlt : i < b = known.loop-i-test.is in
+    let out_new = set (set (set (set (set (set (set (set known.loop-i.out (off + i) known.element-arr.value)
+                                                         (off + b + i) known.element-arr-2.value)
+                                                    (off + 2 * b + i) known.element-arr-3.value)
+                                               (off + 3 * b + i) known.element-arr-4.value)
+                                          (off + 4 * b + i) known.element-arr-5.value)
+                                     (off + 5 * b + i) known.element-arr-6.value)
+                                (off + 6 * b + i) known.element-arr-7.value)
+                           (off + 7 * b + i) known.element-arr-8.value in
+    let hlen_new : length out_new ≡ length known.args.out.old =
+        grind only (default_tactic, hlen_orig) in
+    let ev0 : known.element-arr.value ≡ x128_out (x128_state_after base_st i) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr.is) ∙ h0.4 ∙ ap x128_out inv.2 in
+    let ev1 : known.element-arr-2.value ≡ x128_out (x128_state_after base_st (b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-2.is) ∙ h1.4 ∙ ap x128_out inv.3 in
+    let ev2 : known.element-arr-3.value ≡ x128_out (x128_state_after base_st (2 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-3.is) ∙ h2.4 ∙ ap x128_out inv.4 in
+    let ev3 : known.element-arr-4.value ≡ x128_out (x128_state_after base_st (3 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-4.is) ∙ h3.4 ∙ ap x128_out inv.5 in
+    let ev4 : known.element-arr-5.value ≡ x128_out (x128_state_after base_st (4 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-5.is) ∙ h4.4 ∙ ap x128_out inv.6 in
+    let ev5 : known.element-arr-6.value ≡ x128_out (x128_state_after base_st (5 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-6.is) ∙ h5.4 ∙ ap x128_out inv.7 in
+    let ev6 : known.element-arr-7.value ≡ x128_out (x128_state_after base_st (6 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-7.is) ∙ h6.4 ∙ ap x128_out inv.8 in
+    let ev7 : known.element-arr-8.value ≡ x128_out (x128_state_after base_st (7 * b + i)) =
+        grind (default_tactic, known.to_array-arr.ensures.value, known.element-arr-8.is) ∙ h7.4 ∙ ap x128_out inv.9 in
+    let out0 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + k) ≡ lane_n known.loop-i.out (off + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.10 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + i) ≡ known.element-arr.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + z)) heq ∙ h1 ∙ ev0 ∙ ap (λ z. x128_out (x128_state_after base_st z)) (sym heq)) in
+    let out1 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + b + k) ≡ lane_n known.loop-i.out (off + b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.11 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + b + i) ≡ known.element-arr-2.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + b + z)) heq ∙ h1 ∙ ev1 ∙ ap (λ z. x128_out (x128_state_after base_st (b + z))) (sym heq)) in
+    let out2 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 2 * b + k) ≡ lane_n known.loop-i.out (off + 2 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.12 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 2 * b + i) ≡ known.element-arr-3.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 2 * b + z)) heq ∙ h1 ∙ ev2 ∙ ap (λ z. x128_out (x128_state_after base_st (2 * b + z))) (sym heq)) in
+    let out3 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 3 * b + k) ≡ lane_n known.loop-i.out (off + 3 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.13 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 3 * b + i) ≡ known.element-arr-4.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 3 * b + z)) heq ∙ h1 ∙ ev3 ∙ ap (λ z. x128_out (x128_state_after base_st (3 * b + z))) (sym heq)) in
+    let out4 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 4 * b + k) ≡ lane_n known.loop-i.out (off + 4 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.14 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 4 * b + i) ≡ known.element-arr-5.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 4 * b + z)) heq ∙ h1 ∙ ev4 ∙ ap (λ z. x128_out (x128_state_after base_st (4 * b + z))) (sym heq)) in
+    let out5 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 5 * b + k) ≡ lane_n known.loop-i.out (off + 5 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.15 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 5 * b + i) ≡ known.element-arr-6.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 5 * b + z)) heq ∙ h1 ∙ ev5 ∙ ap (λ z. x128_out (x128_state_after base_st (5 * b + z))) (sym heq)) in
+    let out6 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 6 * b + k) ≡ lane_n known.loop-i.out (off + 6 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.16 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 6 * b + i) ≡ known.element-arr-7.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 6 * b + z)) heq ∙ h1 ∙ ev6 ∙ ap (λ z. x128_out (x128_state_after base_st (6 * b + z))) (sym heq)) in
+    let out7 = λ (k : ℕ) (hk : k < known.i.result).
+        with_lt k i _
+          (λ hki.
+            let h1 : lane_n out_new (off + 7 * b + k) ≡ lane_n known.loop-i.out (off + 7 * b + k) =
+                grind only (default_tactic, hcap, hlt, hki) in
+            h1 ∙ inv.17 k hki)
+          (λ hge.
+            let heq : k ≡ i = omega (hge, hk, hi1) in
+            let h1 : lane_n out_new (off + 7 * b + i) ≡ known.element-arr-8.value =
+                grind only (default_tactic, hcap, hlt) in
+            ap (λ z. lane_n out_new (off + 7 * b + z)) heq ∙ h1 ∙ ev7 ∙ ap (λ z. x128_out (x128_state_after base_st (7 * b + z))) (sym heq)) in
+    let hpre = λ (k : ℕ) (hk : k < off).
+        let h1 : lane_n out_new k ≡ lane_n known.loop-i.out k =
+            grind only (default_tactic, hcap, hlt, hk) in
+        h1 ∙ inv.18 k hk in
+    (hbound, hlen_new, st0_f, st1_f, st2_f, st3_f, st4_f, st5_f, st6_f, st7_f, out0, out1, out2, out3, out4, out5, out6, out7, hpre)
+
+pub xoshiro128pp_fill_8lane_block-returns {𝓁} : needs.xoshiro128pp_fill_8lane_block-returns-goal {𝓁}
+xoshiro128pp_fill_8lane_block-returns known =
+    let inv = known.loop-i.invariant in
+    let base_st = lane_state4 known.args.init0 known.args.init1 known.args.init2 known.args.init3 0 in
+    let hbi : known.loop-i.i ≡ known.args.b = omega (inv.0, known.loop-i-test.is) in
+    let hlen : length known.args.out.new ≡ length known.args.out.old = grind (inv.1) in
+    let h7b : 7 * known.args.b + known.loop-i.i ≡ 8 * known.args.b = omega (hbi) in
+    let ef0 : known.element-f0.value ≡ lane_n known.loop-i.s0 7 =
+        grind (default_tactic, known.to_array-f0.ensures.value, known.element-f0.is) in
+    let ef1 : known.element-f1.value ≡ lane_n known.loop-i.s1 7 =
+        grind (default_tactic, known.to_array-f1.ensures.value, known.element-f1.is) in
+    let ef2 : known.element-f2.value ≡ lane_n known.loop-i.s2 7 =
+        grind (default_tactic, known.to_array-f2.ensures.value, known.element-f2.is) in
+    let ef3 : known.element-f3.value ≡ lane_n known.loop-i.s3 7 =
+        grind (default_tactic, known.to_array-f3.ensures.value, known.element-f3.is) in
+    let hfin : mk_state4 known.element-f0.value known.element-f1.value known.element-f2.value known.element-f3.value
+             ≡ x128_state_after base_st (8 * known.args.b) =
+        (λ j. mk_state4 (ef0 j) (ef1 j) (ef2 j) (ef3 j)) ∙ inv.9 ∙ ap (x128_state_after base_st) h7b in
+    let hout : (k : ℕ) → k < 8 * known.args.b
+             → lane_n known.args.out.new (known.args.off + k) ≡ x128_out (x128_state_after base_st k) =
+        λ k hk.
+          split8_out known.args.out.new base_st known.args.off known.args.b k
+            (λ j hj. grind (inv.10 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.11 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.12 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.13 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.14 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.15 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.16 j (omega (hj, hbi))))
+            (λ j hj. grind (inv.17 j (omega (hj, hbi))))
+            hk in
+    let hpre : (k : ℕ) → k < known.args.off → lane_n known.args.out.new k ≡ lane_n known.args.out.old k =
+        λ k hk. grind (inv.18 k hk) in
+    (hlen, hfin, hout, hpre)
+
+-- ============================================================================
+-- Polynomial evaluation SIMD proof (`xoshiro256pp_poly_word_u64x4` + `jump3`)
+-- ============================================================================
+
+mask64_xor_eq : (a v m : ℕ) → a < U64_MOD → v < U64_MOD
+    → bit_xor a (bit_and v ((0 + U64_MOD - bit_and m 1) % U64_MOD))
+      ≡ cond (eqb (m % 2) 1) (bit_xor a v) a
+mask64_xor_eq a v m ha hv =
+    let hbit : bit_and m 1 ≡ m % 2 =
+        eq_of_test_bit-eq _ _ λ i. simp (digit_laws, test_bit-mod-two-pow 1) grind_qf in
+    with_bool (eqb (m % 2) 1)
+      (λ c. bit_xor a (bit_and v ((0 + U64_MOD - bit_and m 1) % U64_MOD)) ≡ cond c (bit_xor a v) a)
+      (λ hc.
+          let hm1 : m % 2 ≡ 1 = (eqb-eq-true_iff (m % 2) 1).0 hc in
+          let hk1 : (0 + U64_MOD - bit_and m 1) % U64_MOD ≡ U64_MOD - 1 = omega (hbit, hm1) in
+          let hall : bit_and v (U64_MOD - 1) ≡ v =
+              eq_of_test_bit-eq _ _ λ i.
+                simp (digit_laws, test_bit-two-pow-sub-one 64 i)
+                  (with_lt i 64 _
+                    (λ lt. let h1 : ltb i 64 ≡ true = (ltb-eq-true_iff i 64).1 lt in grind_qf (h1))
+                    (λ ge. let h0 : ltb i 64 ≡ false = (ltb-eq-false_iff i 64).1 ge in
+                           let hv0 = test_bit_of_lt-two-pow 64 v i hv ge in
+                           grind_qf (h0, hv0))) in
+          ap (λ k. bit_xor a (bit_and v k)) hk1 ∙ ap (bit_xor a) hall)
+      (λ hc.
+          let hne : ¬ (m % 2 ≡ 1) = (eqb-eq-false_iff (m % 2) 1).0 hc in
+          let hm0 : m % 2 ≡ 0 = omega (hne) in
+          let hk0 : (0 + U64_MOD - bit_and m 1) % U64_MOD ≡ 0 = omega (hbit, hm0) in
+          let hz : bit_and v 0 ≡ 0 = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+          let hxz : bit_xor a 0 ≡ a = eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf in
+          ap (λ k. bit_xor a (bit_and v k)) hk0 ∙ ap (bit_xor a) hz ∙ hxz)
+
+x256_poly_word_zero : (s : State4) (n : ℕ) (acc : State4)
+    → x256_poly_word s 0 n acc ≡ acc
+x256_poly_word_zero _ zero _ = refl
+x256_poly_word_zero s (suc n) acc = x256_poly_word_zero (x256_step s) n acc
+
+poly_word_step_eq : (vc ac : State4) (m rem : ℕ)
+    → x256_poly_word vc m (suc rem) ac
+      ≡ x256_poly_word (x256_step vc) (m / 2) rem (cond (eqb (m % 2) 1) (state_xor ac vc) ac)
+poly_word_step_eq _ _ _ _ = refl
+
+div_two_pow_suc : (m k : ℕ) → m / 2 ^ k / 2 ≡ m / 2 ^ (k + 1)
+div_two_pow_suc m k =
+    eq_of_test_bit-eq _ _ λ i.
+      simp (test_bit-div-two-pow 1, test_bit-div-two-pow k, test_bit-div-two-pow (k + 1))
+        (let e : k + (1 + i) ≡ k + 1 + i = omega in ap (test_bit m) e)
+
+pub xoshiro256pp_poly_word_u64x4-loop-bit-preserved {𝓁} : needs.xoshiro256pp_poly_word_u64x4-loop-bit-preserved-goal {𝓁}
+xoshiro256pp_poly_word_u64x4-loop-bit-preserved known =
+    let inv = known.loop-bit.invariant in
+    let hbit : known.bit.result ≤ 64 = omega (known.loop-bit-test.is, known.bit.is) in
+    let hlanes : (l : ℕ) → l < 4 → _ = λ l hl.
+        let il = inv.1 l hl in
+        let step_l = known.xoshiro256pp_step_u64x4-nv0.ensures.value l hl in
+        let v_ok : lane_state4 known.xoshiro256pp_step_u64x4-nv0.result.0 known.xoshiro256pp_step_u64x4-nv0.result.1
+                               known.xoshiro256pp_step_u64x4-nv0.result.2 known.xoshiro256pp_step_u64x4-nv0.result.3 l
+                 ≡ x256_state_after (lane_state4 known.args.init_v0 known.args.init_v1 known.args.init_v2 known.args.init_v3 l) known.bit.result =
+            step256_lane_advance _ _ _ _ _ _ _ _
+              (lane_state4 known.args.init_v0 known.args.init_v1 known.args.init_v2 known.args.init_v3 l)
+              l known.loop-bit.bit il.0 step_l.0 step_l.1 step_l.2 step_l.3
+            ∙ ap (x256_state_after _) (sym known.bit.is) in
+        let sp0 = u_splat_lane 4 0 l known.splat-zero.result known.splat-zero.ensures.value hl in
+        let sp1 = u_splat_lane 4 1 l known.splat-one.result known.splat-one.ensures.value hl in
+        let hsh = u_bin_lane (λ a b. a / (2 ^ (b % 64))) known.loop-bit.m known.splat-one.result known.shr-m.result l known.shr-m.ensures.value omega omega
+                  ∙ (λ j. get_or known.loop-bit.m l 0 / (2 ^ ((sp1 j) % 64))) in
+        let m_ok : lane_n known.shr-m.result l ≡ lane_n known.args.init_m l / 2 ^ known.bit.result =
+            hsh ∙ ap (λ x. x / 2) il.1 ∙ div_two_pow_suc (lane_n known.args.init_m l) known.loop-bit.bit ∙ ap (λ e. lane_n known.args.init_m l / 2 ^ e) (sym known.bit.is) in
+        let hm1 = u_bin_lane bit_and known.loop-bit.m known.splat-one.result known.bitand.result l known.bitand.ensures.value omega omega
+                  ∙ ap (bit_and (get_or known.loop-bit.m l 0)) sp1 in
+        let hk = u_bin_lane (λ a b. (a + U64_MOD - b) % U64_MOD) known.splat-zero.result known.bitand.result known.sub-k.result l known.sub-k.ensures.value omega omega
+                 ∙ (λ j. ((sp0 j) + U64_MOD - (hm1 j)) % U64_MOD) in
+        let ha0 = u_bin_lane bit_xor known.loop-bit.a0 known.bitand-2.result known.bitxor-a0.result l known.bitxor-a0.ensures.value omega omega
+                  ∙ ap (bit_xor (get_or known.loop-bit.a0 l 0))
+                      (u_bin_lane bit_and known.loop-bit.v0 known.sub-k.result known.bitand-2.result l known.bitand-2.ensures.value omega omega
+                       ∙ ap (bit_and (get_or known.loop-bit.v0 l 0)) hk)
+                  ∙ mask64_xor_eq (get_or known.loop-bit.a0 l 0) (get_or known.loop-bit.v0 l 0) (get_or known.loop-bit.m l 0)
+                      (known.ranges-loop-bit.a0-lanes l hl) (known.ranges-loop-bit.v0-lanes l hl) in
+        let ha1 = u_bin_lane bit_xor known.loop-bit.a1 known.bitand-3.result known.bitxor-a1.result l known.bitxor-a1.ensures.value omega omega
+                  ∙ ap (bit_xor (get_or known.loop-bit.a1 l 0))
+                      (u_bin_lane bit_and known.loop-bit.v1 known.sub-k.result known.bitand-3.result l known.bitand-3.ensures.value omega omega
+                       ∙ ap (bit_and (get_or known.loop-bit.v1 l 0)) hk)
+                  ∙ mask64_xor_eq (get_or known.loop-bit.a1 l 0) (get_or known.loop-bit.v1 l 0) (get_or known.loop-bit.m l 0)
+                      (known.ranges-loop-bit.a1-lanes l hl) (known.ranges-loop-bit.v1-lanes l hl) in
+        let ha2 = u_bin_lane bit_xor known.loop-bit.a2 known.bitand-4.result known.bitxor-a2.result l known.bitxor-a2.ensures.value omega omega
+                  ∙ ap (bit_xor (get_or known.loop-bit.a2 l 0))
+                      (u_bin_lane bit_and known.loop-bit.v2 known.sub-k.result known.bitand-4.result l known.bitand-4.ensures.value omega omega
+                       ∙ ap (bit_and (get_or known.loop-bit.v2 l 0)) hk)
+                  ∙ mask64_xor_eq (get_or known.loop-bit.a2 l 0) (get_or known.loop-bit.v2 l 0) (get_or known.loop-bit.m l 0)
+                      (known.ranges-loop-bit.a2-lanes l hl) (known.ranges-loop-bit.v2-lanes l hl) in
+        let ha3 = u_bin_lane bit_xor known.loop-bit.a3 known.bitand-5.result known.bitxor-a3.result l known.bitxor-a3.ensures.value omega omega
+                  ∙ ap (bit_xor (get_or known.loop-bit.a3 l 0))
+                      (u_bin_lane bit_and known.loop-bit.v3 known.sub-k.result known.bitand-5.result l known.bitand-5.ensures.value omega omega
+                       ∙ ap (bit_and (get_or known.loop-bit.v3 l 0)) hk)
+                  ∙ mask64_xor_eq (get_or known.loop-bit.a3 l 0) (get_or known.loop-bit.v3 l 0) (get_or known.loop-bit.m l 0)
+                      (known.ranges-loop-bit.a3-lanes l hl) (known.ranges-loop-bit.v3-lanes l hl) in
+        let hstep_v : lane_state4 known.xoshiro256pp_step_u64x4-nv0.result.0 known.xoshiro256pp_step_u64x4-nv0.result.1
+                                  known.xoshiro256pp_step_u64x4-nv0.result.2 known.xoshiro256pp_step_u64x4-nv0.result.3 l
+                    ≡ x256_step (lane_state4 known.loop-bit.v0 known.loop-bit.v1 known.loop-bit.v2 known.loop-bit.v3 l) =
+            λ j. mk_state4 (step_l.0 j) (step_l.1 j) (step_l.2 j) (step_l.3 j) in
+        let hacc : lane_state4 known.bitxor-a0.result known.bitxor-a1.result known.bitxor-a2.result known.bitxor-a3.result l
+                 ≡ cond (eqb (get_or known.loop-bit.m l 0 % 2) 1)
+                        (state_xor (lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l)
+                                   (lane_state4 known.loop-bit.v0 known.loop-bit.v1 known.loop-bit.v2 known.loop-bit.v3 l))
+                        (lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l) =
+            with_bool (eqb (get_or known.loop-bit.m l 0 % 2) 1)
+              (λ c. lane_state4 known.bitxor-a0.result known.bitxor-a1.result known.bitxor-a2.result known.bitxor-a3.result l
+                  ≡ cond c
+                      (state_xor (lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l)
+                                 (lane_state4 known.loop-bit.v0 known.loop-bit.v1 known.loop-bit.v2 known.loop-bit.v3 l))
+                      (lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l))
+              (λ hc.
+                  let e0 = ha0 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a0 l 0) (get_or known.loop-bit.v0 l 0)) (get_or known.loop-bit.a0 l 0)) hc in
+                  let e1 = ha1 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a1 l 0) (get_or known.loop-bit.v1 l 0)) (get_or known.loop-bit.a1 l 0)) hc in
+                  let e2 = ha2 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a2 l 0) (get_or known.loop-bit.v2 l 0)) (get_or known.loop-bit.a2 l 0)) hc in
+                  let e3 = ha3 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a3 l 0) (get_or known.loop-bit.v3 l 0)) (get_or known.loop-bit.a3 l 0)) hc in
+                  λ j. mk_state4 (e0 j) (e1 j) (e2 j) (e3 j))
+              (λ hc.
+                  let e0 = ha0 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a0 l 0) (get_or known.loop-bit.v0 l 0)) (get_or known.loop-bit.a0 l 0)) hc in
+                  let e1 = ha1 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a1 l 0) (get_or known.loop-bit.v1 l 0)) (get_or known.loop-bit.a1 l 0)) hc in
+                  let e2 = ha2 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a2 l 0) (get_or known.loop-bit.v2 l 0)) (get_or known.loop-bit.a2 l 0)) hc in
+                  let e3 = ha3 ∙ ap (λ z. cond z (bit_xor (get_or known.loop-bit.a3 l 0) (get_or known.loop-bit.v3 l 0)) (get_or known.loop-bit.a3 l 0)) hc in
+                  λ j. mk_state4 (e0 j) (e1 j) (e2 j) (e3 j)) in
+        let hrem : 64 - known.loop-bit.bit ≡ suc (64 - known.bit.result) = omega (known.loop-bit-test.is, known.bit.is) in
+        let a_ok =
+            (λ j. x256_poly_word (hstep_v j) (hsh j) (64 - known.bit.result) (hacc j))
+            ∙ sym (poly_word_step_eq (lane_state4 known.loop-bit.v0 known.loop-bit.v1 known.loop-bit.v2 known.loop-bit.v3 l)
+                                     (lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l)
+                                     (get_or known.loop-bit.m l 0) (64 - known.bit.result))
+            ∙ ap (λ r. x256_poly_word (lane_state4 known.loop-bit.v0 known.loop-bit.v1 known.loop-bit.v2 known.loop-bit.v3 l)
+                                      (get_or known.loop-bit.m l 0) r
+                                      (lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l))
+                 (sym hrem)
+            ∙ il.2 in
+        (v_ok, m_ok, a_ok) in
+    (hbit, hlanes)
+
+pub xoshiro256pp_poly_word_u64x4-returns {𝓁} : needs.xoshiro256pp_poly_word_u64x4-returns-goal {𝓁}
+xoshiro256pp_poly_word_u64x4-returns known =
+    let inv = known.loop-bit.invariant in
+    let h64 : known.loop-bit.bit ≡ 64 = omega (inv.0, known.loop-bit-test.is) in
+    λ l hl.
+      let il = inv.1 l hl in
+      let hv : lane_state4 known.loop-bit.v0 known.loop-bit.v1 known.loop-bit.v2 known.loop-bit.v3 l
+             ≡ x256_state_after (lane_state4 known.args.init_v0 known.args.init_v1 known.args.init_v2 known.args.init_v3 l) 64 =
+          il.0 ∙ ap (x256_state_after _) h64 in
+      let hrem : 64 - known.loop-bit.bit ≡ 0 = omega (h64) in
+      let ha : lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l
+             ≡ x256_poly_word (lane_state4 known.args.init_v0 known.args.init_v1 known.args.init_v2 known.args.init_v3 l)
+                              (lane_n known.args.init_m l) 64
+                              (lane_state4 known.args.init_a0 known.args.init_a1 known.args.init_a2 known.args.init_a3 l) =
+          ap (λ r. x256_poly_word (lane_state4 known.loop-bit.v0 known.loop-bit.v1 known.loop-bit.v2 known.loop-bit.v3 l)
+                                  (lane_n known.loop-bit.m l) r
+                                  (lane_state4 known.loop-bit.a0 known.loop-bit.a1 known.loop-bit.a2 known.loop-bit.a3 l))
+             (sym hrem)
+          ∙ il.2 in
+      (hv, ha)
+
+-- Chain 4 calls of `x256_poly_word` directly into `x256_poly_eval` (no tactic search needed!)
+chain4_poly : (s v0 v1 v2 v3 a0 a1 a2 a3 a4 : State4) (m0 m1 m2 m3 p0 p1 p2 p3 : ℕ)
+    → v0 ≡ s
+    → a0 ≡ state_zero
+    → m0 ≡ p0 → m1 ≡ p1 → m2 ≡ p2 → m3 ≡ p3
+    → v1 ≡ x256_state_after v0 64 → a1 ≡ x256_poly_word v0 m0 64 a0
+    → v2 ≡ x256_state_after v1 64 → a2 ≡ x256_poly_word v1 m1 64 a1
+    → v3 ≡ x256_state_after v2 64 → a3 ≡ x256_poly_word v2 m2 64 a2
+    → a4 ≡ x256_poly_word v3 m3 64 a3
+    → a4 ≡ x256_poly_eval s p0 p1 p2 p3
+chain4_poly s v0 v1 v2 v3 a0 a1 a2 a3 a4 m0 m1 m2 m3 p0 p1 p2 p3 hv0 ha0 hm0 hm1 hm2 hm3 hv1 ha1 hv2 ha2 hv3 ha3 ha4 =
+    let s1 = x256_state_after s 64 in
+    let s2 = x256_state_after s1 64 in
+    let s3 = x256_state_after s2 64 in
+    let ev1 : v1 ≡ s1 = hv1 ∙ ap (λ x. x256_state_after x 64) hv0 in
+    let ev2 : v2 ≡ s2 = hv2 ∙ ap (λ x. x256_state_after x 64) ev1 in
+    let ev3 : v3 ≡ s3 = hv3 ∙ ap (λ x. x256_state_after x 64) ev2 in
+    let ea1 : a1 ≡ x256_poly_word s p0 64 state_zero = ha1 ∙ (λ j. x256_poly_word (hv0 j) (hm0 j) 64 (ha0 j)) in
+    let ea2 : a2 ≡ x256_poly_word s1 p1 64 (x256_poly_word s p0 64 state_zero) = ha2 ∙ (λ j. x256_poly_word (ev1 j) (hm1 j) 64 (ea1 j)) in
+    let ea3 : a3 ≡ x256_poly_word s2 p2 64 (x256_poly_word s1 p1 64 (x256_poly_word s p0 64 state_zero)) = ha3 ∙ (λ j. x256_poly_word (ev2 j) (hm2 j) 64 (ea2 j)) in
+    ha4 ∙ (λ j. x256_poly_word (ev3 j) (hm3 j) 64 (ea3 j))
+
+pub xoshiro256pp_jump3_u64x4-returns {𝓁} : needs.xoshiro256pp_jump3_u64x4-returns-goal {𝓁}
+xoshiro256pp_jump3_u64x4-returns known =
+    let w0 = known.xoshiro256pp_poly_word_u64x4-v0.ensures.value in
+    let w1 = known.xoshiro256pp_poly_word_u64x4-v0-2.ensures.value in
+    let w2 = known.xoshiro256pp_poly_word_u64x4-v0-3.ensures.value in
+    let w3 = known.xoshiro256pp_poly_word_u64x4-a0.ensures.value in
+    let s = mk_state4 known.args.s0 known.args.s1 known.args.s2 known.args.s3 in
+    let init_v : (l : ℕ) → l < 4 → lane_state4 known.splat-v0.result known.splat-v1.result known.splat-v2.result known.splat-v3.result l ≡ s =
+        λ l hl.
+          let h0 = u_splat_lane 4 known.args.s0 l known.splat-v0.result known.splat-v0.ensures.value hl in
+          let h1 = u_splat_lane 4 known.args.s1 l known.splat-v1.result known.splat-v1.ensures.value hl in
+          let h2 = u_splat_lane 4 known.args.s2 l known.splat-v2.result known.splat-v2.ensures.value hl in
+          let h3 = u_splat_lane 4 known.args.s3 l known.splat-v3.result known.splat-v3.ensures.value hl in
+          λ j. mk_state4 (h0 j) (h1 j) (h2 j) (h3 j) in
+    let l0 : lane_state4 known.xoshiro256pp_poly_word_u64x4-a0.result.4 known.xoshiro256pp_poly_word_u64x4-a0.result.5
+                         known.xoshiro256pp_poly_word_u64x4-a0.result.6 known.xoshiro256pp_poly_word_u64x4-a0.result.7 0 ≡ s =
+        grind only ((w0 0 omega).1, (w1 0 omega).1, (w2 0 omega).1, (w3 0 omega).1,
+                    known.from_array-m0.ensures.value, known.from_array-m1.ensures.value,
+                    known.from_array-m2.ensures.value, known.from_array-m3.ensures.value,
+                    known.from_array-a0.ensures.value, known.from_array-a1.ensures.value,
+                    known.from_array-a2.ensures.value, known.from_array-a3.ensures.value,
+                    x256_poly_word_zero, lanes) in
+    let v0_l = λ (l : ℕ). lane_state4 known.splat-v0.result known.splat-v1.result known.splat-v2.result known.splat-v3.result l in
+    let v1_l = λ (l : ℕ). lane_state4 known.xoshiro256pp_poly_word_u64x4-v0.result.0 known.xoshiro256pp_poly_word_u64x4-v0.result.1
+                                      known.xoshiro256pp_poly_word_u64x4-v0.result.2 known.xoshiro256pp_poly_word_u64x4-v0.result.3 l in
+    let v2_l = λ (l : ℕ). lane_state4 known.xoshiro256pp_poly_word_u64x4-v0-2.result.0 known.xoshiro256pp_poly_word_u64x4-v0-2.result.1
+                                      known.xoshiro256pp_poly_word_u64x4-v0-2.result.2 known.xoshiro256pp_poly_word_u64x4-v0-2.result.3 l in
+    let v3_l = λ (l : ℕ). lane_state4 known.xoshiro256pp_poly_word_u64x4-v0-3.result.0 known.xoshiro256pp_poly_word_u64x4-v0-3.result.1
+                                      known.xoshiro256pp_poly_word_u64x4-v0-3.result.2 known.xoshiro256pp_poly_word_u64x4-v0-3.result.3 l in
+    let a0_l = λ (l : ℕ). lane_state4 known.from_array-a0.result known.from_array-a1.result known.from_array-a2.result known.from_array-a3.result l in
+    let a1_l = λ (l : ℕ). lane_state4 known.xoshiro256pp_poly_word_u64x4-v0.result.4 known.xoshiro256pp_poly_word_u64x4-v0.result.5
+                                      known.xoshiro256pp_poly_word_u64x4-v0.result.6 known.xoshiro256pp_poly_word_u64x4-v0.result.7 l in
+    let a2_l = λ (l : ℕ). lane_state4 known.xoshiro256pp_poly_word_u64x4-v0-2.result.4 known.xoshiro256pp_poly_word_u64x4-v0-2.result.5
+                                      known.xoshiro256pp_poly_word_u64x4-v0-2.result.6 known.xoshiro256pp_poly_word_u64x4-v0-2.result.7 l in
+    let a3_l = λ (l : ℕ). lane_state4 known.xoshiro256pp_poly_word_u64x4-v0-3.result.4 known.xoshiro256pp_poly_word_u64x4-v0-3.result.5
+                                      known.xoshiro256pp_poly_word_u64x4-v0-3.result.6 known.xoshiro256pp_poly_word_u64x4-v0-3.result.7 l in
+    let a4_l = λ (l : ℕ). lane_state4 known.xoshiro256pp_poly_word_u64x4-a0.result.4 known.xoshiro256pp_poly_word_u64x4-a0.result.5
+                                      known.xoshiro256pp_poly_word_u64x4-a0.result.6 known.xoshiro256pp_poly_word_u64x4-a0.result.7 l in
+    let l1 : a4_l 1 ≡ x256_poly_eval s (lane_n known.args.p1.now 0) (lane_n known.args.p1.now 1) (lane_n known.args.p1.now 2) (lane_n known.args.p1.now 3) =
+        chain4_poly s (v0_l 1) (v1_l 1) (v2_l 1) (v3_l 1) (a0_l 1) (a1_l 1) (a2_l 1) (a3_l 1) (a4_l 1)
+          (lane_n known.from_array-m0.result 1) (lane_n known.from_array-m1.result 1) (lane_n known.from_array-m2.result 1) (lane_n known.from_array-m3.result 1)
+          (lane_n known.args.p1.now 0) (lane_n known.args.p1.now 1) (lane_n known.args.p1.now 2) (lane_n known.args.p1.now 3)
+          (init_v 1 omega)
+          (grind only (known.from_array-a0.ensures.value, known.from_array-a1.ensures.value, known.from_array-a2.ensures.value, known.from_array-a3.ensures.value, lanes))
+          (grind (default_tactic, known.from_array-m0.ensures.value, known.element-p1.is))
+          (grind (default_tactic, known.from_array-m1.ensures.value, known.element-p1-2.is))
+          (grind (default_tactic, known.from_array-m2.ensures.value, known.element-p1-3.is))
+          (grind (default_tactic, known.from_array-m3.ensures.value, known.element-p1-4.is))
+          (w0 1 omega).0 (w0 1 omega).1
+          (w1 1 omega).0 (w1 1 omega).1
+          (w2 1 omega).0 (w2 1 omega).1
+          (w3 1 omega).1 in
+    let l2 : a4_l 2 ≡ x256_poly_eval s (lane_n known.args.p2.now 0) (lane_n known.args.p2.now 1) (lane_n known.args.p2.now 2) (lane_n known.args.p2.now 3) =
+        chain4_poly s (v0_l 2) (v1_l 2) (v2_l 2) (v3_l 2) (a0_l 2) (a1_l 2) (a2_l 2) (a3_l 2) (a4_l 2)
+          (lane_n known.from_array-m0.result 2) (lane_n known.from_array-m1.result 2) (lane_n known.from_array-m2.result 2) (lane_n known.from_array-m3.result 2)
+          (lane_n known.args.p2.now 0) (lane_n known.args.p2.now 1) (lane_n known.args.p2.now 2) (lane_n known.args.p2.now 3)
+          (init_v 2 omega)
+          (grind only (known.from_array-a0.ensures.value, known.from_array-a1.ensures.value, known.from_array-a2.ensures.value, known.from_array-a3.ensures.value, lanes))
+          (grind (default_tactic, known.from_array-m0.ensures.value, known.element-p2.is))
+          (grind (default_tactic, known.from_array-m1.ensures.value, known.element-p2-2.is))
+          (grind (default_tactic, known.from_array-m2.ensures.value, known.element-p2-3.is))
+          (grind (default_tactic, known.from_array-m3.ensures.value, known.element-p2-4.is))
+          (w0 2 omega).0 (w0 2 omega).1
+          (w1 2 omega).0 (w1 2 omega).1
+          (w2 2 omega).0 (w2 2 omega).1
+          (w3 2 omega).1 in
+    let l3 : a4_l 3 ≡ x256_poly_eval s (lane_n known.args.p3.now 0) (lane_n known.args.p3.now 1) (lane_n known.args.p3.now 2) (lane_n known.args.p3.now 3) =
+        chain4_poly s (v0_l 3) (v1_l 3) (v2_l 3) (v3_l 3) (a0_l 3) (a1_l 3) (a2_l 3) (a3_l 3) (a4_l 3)
+          (lane_n known.from_array-m0.result 3) (lane_n known.from_array-m1.result 3) (lane_n known.from_array-m2.result 3) (lane_n known.from_array-m3.result 3)
+          (lane_n known.args.p3.now 0) (lane_n known.args.p3.now 1) (lane_n known.args.p3.now 2) (lane_n known.args.p3.now 3)
+          (init_v 3 omega)
+          (grind only (known.from_array-a0.ensures.value, known.from_array-a1.ensures.value, known.from_array-a2.ensures.value, known.from_array-a3.ensures.value, lanes))
+          (grind (default_tactic, known.from_array-m0.ensures.value, known.element-p3.is))
+          (grind (default_tactic, known.from_array-m1.ensures.value, known.element-p3-2.is))
+          (grind (default_tactic, known.from_array-m2.ensures.value, known.element-p3-3.is))
+          (grind (default_tactic, known.from_array-m3.ensures.value, known.element-p3-4.is))
+          (w0 3 omega).0 (w0 3 omega).1
+          (w1 3 omega).0 (w1 3 omega).1
+          (w2 3 omega).0 (w2 3 omega).1
+          (w3 3 omega).1 in
+    (l0, l1, l2, l3)

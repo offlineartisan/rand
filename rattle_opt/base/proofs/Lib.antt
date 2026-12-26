@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+use Rattle.rand_xoshiro_base.crate.needs
+from Rattle.rand_xoshiro_base.specs use
+    State4, x128_state_after, x128_step, x256_state_after, x256_step
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+
+pub ruleset default_tactic = (with_elements, auto, at_set_same, at_set_other)
+
+pub x256_state_after_add : (s : State4) (m n : ℕ)
+    → x256_state_after (x256_state_after s m) n ≡ x256_state_after s (m + n)
+x256_state_after_add s zero n =
+    let h : n ≡ 0 + n = omega in
+    ap (x256_state_after s) h
+x256_state_after_add s (suc m) n =
+    let h : suc (m + n) ≡ suc m + n = omega in
+    x256_state_after_add (x256_step s) m n ∙ ap (x256_state_after s) h
+
+pub x256_state_after_suc_r : (s : State4) (n : ℕ)
+    → x256_step (x256_state_after s n) ≡ x256_state_after s (suc n)
+x256_state_after_suc_r s n =
+    let h : n + 1 ≡ suc n = omega in
+    x256_state_after_add s n 1 ∙ ap (x256_state_after s) h
+
+pub x128_state_after_add : (s : State4) (m n : ℕ)
+    → x128_state_after (x128_state_after s m) n ≡ x128_state_after s (m + n)
+x128_state_after_add s zero n =
+    let h : n ≡ 0 + n = omega in
+    ap (x128_state_after s) h
+x128_state_after_add s (suc m) n =
+    let h : suc (m + n) ≡ suc m + n = omega in
+    x128_state_after_add (x128_step s) m n ∙ ap (x128_state_after s) h
+
+pub x128_state_after_suc_r : (s : State4) (n : ℕ)
+    → x128_step (x128_state_after s n) ≡ x128_state_after s (suc n)
+x128_state_after_suc_r s n =
+    let h : n + 1 ≡ suc n = omega in
+    x128_state_after_add s n 1 ∙ ap (x128_state_after s) h
+
+pub ruleset xoshiro_step_rules = (
+    default_tactic,
+    x256_state_after_suc_r,
+    x128_state_after_suc_r
+)
+
+pub xoshiro256pp_fill_u64_base-loop-i-preserved {𝓁} : needs.xoshiro256pp_fill_u64_base-loop-i-preserved-goal {𝓁}
+xoshiro256pp_fill_u64_base-loop-i-preserved known =
+    grind (xoshiro_step_rules)
+
+pub xoshiro256pp_fill_u64_base-returns {𝓁} : needs.xoshiro256pp_fill_u64_base-returns-goal {𝓁}
+xoshiro256pp_fill_u64_base-returns known =
+    grind (xoshiro_step_rules)
+
+pub xoshiro128pp_fill_u32_base-loop-i-preserved {𝓁} : needs.xoshiro128pp_fill_u32_base-loop-i-preserved-goal {𝓁}
+xoshiro128pp_fill_u32_base-loop-i-preserved known =
+    grind (xoshiro_step_rules)
+
+pub xoshiro128pp_fill_u32_base-returns {𝓁} : needs.xoshiro128pp_fill_u32_base-returns-goal {𝓁}
+xoshiro128pp_fill_u32_base-returns known =
+    grind (xoshiro_step_rules)

@@ -1,0 +1,100 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.rand_xoshiro_opt.crate.given use
+    xoshiro128pp_fill_8lane_block-given, xoshiro128pp_fill_u32_opt-given,
+    xoshiro256pp_fill_4lane_block-given, xoshiro256pp_fill_u64_opt-given,
+    xoshiro256pp_poly_word_u64x4-given
+from Rattle.rand_xoshiro_opt.specs use
+    lane_n, lane_state4, x128_out, x128_state_after, x256_out, x256_poly_word, x256_state_after
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub xoshiro256pp_fill_4lane_block {𝓁} : xoshiro256pp_fill_4lane_block-given {𝓁, _}
+xoshiro256pp_fill_4lane_block = record {
+  loop-i = λ now.
+      let base_st = lane_state4 now.args.init0 now.args.init1 now.args.init2 now.args.init3 0 in
+      let b = now.args.b in
+      let off = now.args.off in
+      (now.i ≤ b)
+      × (length now.out.old ≡ length now.args.out.old)
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 0 ≡ x256_state_after base_st now.i)
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 1 ≡ x256_state_after base_st (b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 2 ≡ x256_state_after base_st (2 * b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 3 ≡ x256_state_after base_st (3 * b + now.i))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + k) ≡ x256_out (x256_state_after base_st k))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + b + k) ≡ x256_out (x256_state_after base_st (b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 2 * b + k) ≡ x256_out (x256_state_after base_st (2 * b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 3 * b + k) ≡ x256_out (x256_state_after base_st (3 * b + k)))
+      × ((k : ℕ) → k < off → lane_n now.out.old k ≡ lane_n now.args.out.old k);
+  loop-i-measure = λ now. now.args.b - now.i;
+}
+
+abbrev pub xoshiro256pp_poly_word_u64x4 {𝓁} : xoshiro256pp_poly_word_u64x4-given {𝓁, _}
+xoshiro256pp_poly_word_u64x4 = record {
+  loop-bit = λ now.
+      (now.bit ≤ 64)
+      × ((l : ℕ) → l < 4 →
+            let v0_st = lane_state4 now.args.init_v0 now.args.init_v1 now.args.init_v2 now.args.init_v3 l in
+            let a0_st = lane_state4 now.args.init_a0 now.args.init_a1 now.args.init_a2 now.args.init_a3 l in
+            let vc_st = lane_state4 now.v0 now.v1 now.v2 now.v3 l in
+            let ac_st = lane_state4 now.a0 now.a1 now.a2 now.a3 l in
+            (vc_st ≡ x256_state_after v0_st now.bit)
+            × (lane_n now.m l ≡ lane_n now.args.init_m l / 2 ^ now.bit)
+            × (x256_poly_word vc_st (lane_n now.m l) (64 - now.bit) ac_st
+               ≡ x256_poly_word v0_st (lane_n now.args.init_m l) 64 a0_st));
+  loop-bit-measure = λ now. 64 - now.bit;
+}
+
+abbrev pub xoshiro128pp_fill_8lane_block {𝓁} : xoshiro128pp_fill_8lane_block-given {𝓁, _}
+xoshiro128pp_fill_8lane_block = record {
+  loop-i = λ now.
+      let base_st = lane_state4 now.args.init0 now.args.init1 now.args.init2 now.args.init3 0 in
+      let b = now.args.b in
+      let off = now.args.off in
+      (now.i ≤ b)
+      × (length now.out.old ≡ length now.args.out.old)
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 0 ≡ x128_state_after base_st now.i)
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 1 ≡ x128_state_after base_st (b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 2 ≡ x128_state_after base_st (2 * b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 3 ≡ x128_state_after base_st (3 * b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 4 ≡ x128_state_after base_st (4 * b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 5 ≡ x128_state_after base_st (5 * b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 6 ≡ x128_state_after base_st (6 * b + now.i))
+      × (lane_state4 now.s0 now.s1 now.s2 now.s3 7 ≡ x128_state_after base_st (7 * b + now.i))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + k) ≡ x128_out (x128_state_after base_st k))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + b + k) ≡ x128_out (x128_state_after base_st (b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 2 * b + k) ≡ x128_out (x128_state_after base_st (2 * b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 3 * b + k) ≡ x128_out (x128_state_after base_st (3 * b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 4 * b + k) ≡ x128_out (x128_state_after base_st (4 * b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 5 * b + k) ≡ x128_out (x128_state_after base_st (5 * b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 6 * b + k) ≡ x128_out (x128_state_after base_st (6 * b + k)))
+      × ((k : ℕ) → k < now.i → lane_n now.out.old (off + 7 * b + k) ≡ x128_out (x128_state_after base_st (7 * b + k)))
+      × ((k : ℕ) → k < off → lane_n now.out.old k ≡ lane_n now.args.out.old k);
+  loop-i-measure = λ now. now.args.b - now.i;
+}
+
+abbrev pub xoshiro256pp_fill_u64_opt {𝓁} : xoshiro256pp_fill_u64_opt-given {𝓁, _}
+xoshiro256pp_fill_u64_opt = record {
+  loop-n = λ now. (now.off ≤ now.n) × (length now.out.old ≡ now.n);
+  loop-n-measure = λ now. now.n - now.off;
+  loop-i = λ now. (now.i ≤ 512) × (length now.out.old ≡ now.n);
+  loop-i-measure = λ now. 512 - now.i;
+  loop-off = λ now. (now.off ≤ now.n) × (length now.out.old ≡ now.n);
+  loop-off-measure = λ now. now.n - now.off;
+}
+
+abbrev pub xoshiro128pp_fill_u32_opt {𝓁} : xoshiro128pp_fill_u32_opt-given {𝓁, _}
+xoshiro128pp_fill_u32_opt = record {
+  loop-n = λ now. (now.off ≤ now.n) × (length now.out.old ≡ now.n);
+  loop-n-measure = λ now. now.n - now.off;
+  loop-w = λ now. (now.w ≤ 4);
+  loop-w-measure = λ now. 4 - now.w;
+  loop-bit = λ now. (now.bit ≤ 32);
+  loop-bit-measure = λ now. 32 - now.bit;
+  loop-i = λ now. (now.i ≤ 256) × (length now.out.old ≡ now.n);
+  loop-i-measure = λ now. 256 - now.i;
+  loop-off = λ now. (now.off ≤ now.n) × (length now.out.old ≡ now.n);
+  loop-off-measure = λ now. now.n - now.off;
+}

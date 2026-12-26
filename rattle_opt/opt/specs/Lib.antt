@@ -1,0 +1,49 @@
+-- Exact Regime A SIMD and GF(2) polynomial jump-ahead specs for `rand_xoshiro_opt`.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+pub from Rattle.dsp_core.specs.Lanes use U32_MOD, U64_MOD
+pub from Rattle.rand_xoshiro_base.specs use
+    State4, lane_n, mk_state4, rotl32, rotl64, st0, st1, st2, st3, state_from_list, state_xor,
+    state_zero, x128_out, x128_state_after, x128_step, x256_out, x256_state_after, x256_step
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List
+
+-- Extract lane `l` of a 4-component SIMD state `(v0, v1, v2, v3)`.
+abbrev pub lane_state4 : List ℕ → List ℕ → List ℕ → List ℕ → ℕ → State4
+lane_state4 v0 v1 v2 v3 l =
+    mk_state4 (lane_n v0 l) (lane_n v1 l) (lane_n v2 l) (lane_n v3 l)
+
+-- Polynomial evaluation over GF(2) for Xoshiro256++ (walking `bits` LSBs of word `mask`).
+abbrev pub x256_poly_word : State4 → ℕ → ℕ → State4 → State4
+x256_poly_word _ _ zero acc = acc
+x256_poly_word cur mask (suc bits) acc =
+    let acc' = cond (eqb (mask % 2) 1) (state_xor acc cur) acc in
+    x256_poly_word (x256_step cur) (mask / 2) bits acc'
+
+abbrev pub x256_poly_eval : State4 → ℕ → ℕ → ℕ → ℕ → State4
+x256_poly_eval s w0 w1 w2 w3 =
+    let a0 = x256_poly_word s w0 64 state_zero in
+    let s1 = x256_state_after s 64 in
+    let a1 = x256_poly_word s1 w1 64 a0 in
+    let s2 = x256_state_after s1 64 in
+    let a2 = x256_poly_word s2 w2 64 a1 in
+    let s3 = x256_state_after s2 64 in
+    x256_poly_word s3 w3 64 a2
+
+-- Polynomial evaluation over GF(2) for Xoshiro128++ (walking `bits` LSBs of word `mask`).
+abbrev pub x128_poly_word : State4 → ℕ → ℕ → State4 → State4
+x128_poly_word _ _ zero acc = acc
+x128_poly_word cur mask (suc bits) acc =
+    let acc' = cond (eqb (mask % 2) 1) (state_xor acc cur) acc in
+    x128_poly_word (x128_step cur) (mask / 2) bits acc'
+
+abbrev pub x128_poly_eval : State4 → ℕ → ℕ → ℕ → ℕ → State4
+x128_poly_eval s w0 w1 w2 w3 =
+    let a0 = x128_poly_word s w0 32 state_zero in
+    let s1 = x128_state_after s 32 in
+    let a1 = x128_poly_word s1 w1 32 a0 in
+    let s2 = x128_state_after s1 32 in
+    let a2 = x128_poly_word s2 w2 32 a1 in
+    let s3 = x128_state_after s2 32 in
+    x128_poly_word s3 w3 32 a2

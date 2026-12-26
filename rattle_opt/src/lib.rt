@@ -1,0 +1,51 @@
+//! C ABI FFI bridge exposing proved `rand_xoshiro_base` and `rand_xoshiro_opt` kernels.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use rand_xoshiro_base::{xoshiro128pp_fill_u32_base, xoshiro256pp_fill_u64_base};
+use rand_xoshiro_opt::{xoshiro128pp_fill_u32_opt, xoshiro256pp_fill_u64_opt};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rand_xoshiro256pp_fill_u64_base_ffi(state: &mut [u64], out: &mut [u64])
+    requires { 4 ≤ length state.old }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out.new ≡ length out.old)
+    }
+{
+    xoshiro256pp_fill_u64_base(state, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rand_xoshiro256pp_fill_u64_opt_ffi(state: &mut [u64], out: &mut [u64])
+    requires { 4 ≤ length state.old }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out.new ≡ length out.old)
+    }
+{
+    xoshiro256pp_fill_u64_opt(state, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rand_xoshiro128pp_fill_u32_base_ffi(state: &mut [u32], out: &mut [u32])
+    requires { 4 ≤ length state.old }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out.new ≡ length out.old)
+    }
+{
+    xoshiro128pp_fill_u32_base(state, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rand_xoshiro128pp_fill_u32_opt_ffi(state: &mut [u32], out: &mut [u32])
+    requires { 4 ≤ length state.old }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out.new ≡ length out.old)
+    }
+{
+    xoshiro128pp_fill_u32_opt(state, out);
+}

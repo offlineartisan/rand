@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rand_xoshiro_base.crate.given use
+    xoshiro128pp_fill_u32_base-given, xoshiro256pp_fill_u64_base-given
+from Rattle.rand_xoshiro_base.specs use
+    lane_n, mk_state4, state_from_list, x128_out, x128_state_after, x256_out, x256_state_after
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub xoshiro256pp_fill_u64_base {𝓁} : xoshiro256pp_fill_u64_base-given {𝓁, _}
+xoshiro256pp_fill_u64_base = record {
+  loop-i = λ now.
+      let init = state_from_list now.args.state.old in
+      (now.i ≤ now.n)
+      × (length now.out.old ≡ now.n)
+      × (mk_state4 now.s0 now.s1 now.s2 now.s3 ≡ x256_state_after init now.i)
+      × ((k : ℕ) → k < now.i → lane_n now.out.old k ≡ x256_out (x256_state_after init k));
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub xoshiro128pp_fill_u32_base {𝓁} : xoshiro128pp_fill_u32_base-given {𝓁, _}
+xoshiro128pp_fill_u32_base = record {
+  loop-i = λ now.
+      let init = state_from_list now.args.state.old in
+      (now.i ≤ now.n)
+      × (length now.out.old ≡ now.n)
+      × (mk_state4 now.s0 now.s1 now.s2 now.s3 ≡ x128_state_after init now.i)
+      × ((k : ℕ) → k < now.i → lane_n now.out.old k ≡ x128_out (x128_state_after init k));
+  loop-i-measure = λ now. now.n - now.i;
+}
