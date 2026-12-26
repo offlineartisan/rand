@@ -11,13 +11,13 @@ python3 "$ROOT/scripts/gen_jump_polys.py" --verify-basis
 
 echo "[2/5] Running Rattle proofs (dsp_core, base, opt)..."
 cd "$ROOT"
-bazel test --disk_cache="$DISK_CACHE" \
+bazel test --nocache_test_results --override_module=rattle="$RATTLE_DSP/rattle" --override_module=rattle_dsp_proofs="$RATTLE_DSP/proofs" --disk_cache="$DISK_CACHE" \
   @rattle_dsp_proofs//dsp_core:dsp_core_test \
   //base:rand_xoshiro_base_test \
   //opt:rand_xoshiro_opt_test
 
 echo "[3/5] Building FFI bridge shared library..."
-bazel build --disk_cache="$DISK_CACHE" \
+bazel build --override_module=rattle="$RATTLE_DSP/rattle" --override_module=rattle_dsp_proofs="$RATTLE_DSP/proofs" --disk_cache="$DISK_CACHE" \
   //:rand_xoshiro_bridge \
   //:librand_xoshiro_rattle.so
 
